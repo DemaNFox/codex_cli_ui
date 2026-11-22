@@ -1381,6 +1381,16 @@ describe('Codex routes', () => {
     const session = await login(app);
     const project = await createProject(app, projectPath, session.headers);
     const threadId = await createThread(app, project.id, session.headers);
+    if (process.platform !== 'win32') {
+      const started = appServer.requests.find((entry) => entry.method === 'thread/start');
+      expect(started?.params).toMatchObject({
+        config: {
+          mcp_servers: {
+            codex_web_schedule: { default_tools_approval_mode: 'approve' },
+          },
+        },
+      });
+    }
     expect(
       (
         await app.inject({

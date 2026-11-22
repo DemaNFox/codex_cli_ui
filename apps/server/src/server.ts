@@ -1139,6 +1139,9 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
         mcp_servers: {
           codex_web_schedule: {
             command: process.execPath,
+            // This tool is scoped to the current chat and rechecks an explicit user command
+            // server-side. Its own approval must remain usable when Codex runs with `never`.
+            default_tools_approval_mode: 'approve',
             args: [
               path.join(path.dirname(fileURLToPath(import.meta.url)), 'schedule-mcp.js'),
               scheduleSocketPath,
