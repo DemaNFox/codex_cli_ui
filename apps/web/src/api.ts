@@ -118,6 +118,33 @@ export interface ThreadHistory {
   turnNavigation?: TurnNavigationEntry[];
 }
 
+export interface ChatSchedule {
+  id: string;
+  threadId: string;
+  instruction: string;
+  intervalSeconds: number;
+  state: 'active' | 'paused' | 'stopped';
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastResult: string | null;
+}
+
+export interface ChatScheduleRun {
+  id: string;
+  dueAt: string;
+  turnId: string | null;
+  state: 'queued' | 'running' | 'needsReview' | 'completed' | 'failed';
+  result: string | null;
+  finishedAt: string | null;
+}
+
+export interface ChatScheduleSnapshot {
+  schedule: ChatSchedule | null;
+  runs: ChatScheduleRun[];
+  runtimeAvailable: boolean;
+  runtimeError: string | null;
+}
+
 export interface SavedNavigation {
   projects: Project[];
   threads: Thread[];
@@ -512,6 +539,35 @@ export const api = {
         `/api/threads/${encodeURIComponent(threadId)}/queued-turns`,
       ),
     ),
+  chatSchedule: (threadId: string) =>
+    request<ChatScheduleSnapshot | { data: ChatScheduleSnapshot }>(
+      `/api/threads/${encodeURIComponent(threadId)}/schedule`,
+    ).then(unwrapData),
+  createChatSchedule: (
+    csrfToken: string,
+    threadId: string,
+    input: {
+      instruction: string;
+      intervalSeconds: number;
+      model?: string;
+      reasoningEffort?: string;
+      permissionPreset?: PermissionPreset;
+      approvalPolicy?: ApprovalPolicy;
+    },
+  ) =>
+    request<ChatSchedule | { data: ChatSchedule }>(
+      `/api/threads/${encodeURIComponent(threadId)}/schedule`,
+      { method: 'POST', csrfToken, body: input },
+    ).then(unwrapData),
+  updateChatSchedule: (
+    csrfToken: string,
+    threadId: string,
+    input: { instruction?: string; intervalSeconds?: number; action?: 'pause' | 'resume' | 'stop' },
+  ) =>
+    request<ChatSchedule | { data: ChatSchedule }>(
+      `/api/threads/${encodeURIComponent(threadId)}/schedule`,
+      { method: 'PATCH', csrfToken, body: input },
+    ).then(unwrapData),
   cancelQueuedTurn: (csrfToken: string, threadId: string, queuedTurnId: number) =>
     request<void>(
       `/api/threads/${encodeURIComponent(threadId)}/queued-turns/${encodeURIComponent(String(queuedTurnId))}`,

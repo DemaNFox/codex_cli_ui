@@ -24,6 +24,7 @@ import type {
 
 import { ApiError, api } from './api.js';
 import { ClientTokenSettings } from './ClientTokenSettings.js';
+import { ChatSchedulePanel } from './ChatSchedulePanel.js';
 import { AgentMessageContent } from './AgentMessageContent.js';
 import { ImagePreviewDialog } from './ImagePreviewDialog.js';
 import { normalizeProjectFilePath, ProjectFileDownload } from './ProjectFileDownload.js';
@@ -2511,7 +2512,11 @@ function Transcript({
               >
                 <div className="message-meta">
                   <span className="message-role">
-                    {block.event.kind === 'user-message' ? 'Вы' : 'Codex'}
+                    {block.event.kind === 'user-message'
+                      ? block.event.payload.source === 'schedule'
+                        ? '⏱ Расписание'
+                        : 'Вы'
+                      : 'Codex'}
                   </span>
                   {finalAnswer && (
                     <span className="final-answer-badge">
@@ -6468,6 +6473,14 @@ function Workspace({
             </button>
           </div>
         </header>
+        <ChatSchedulePanel
+          threadId={threadId}
+          csrfToken={session.csrfToken}
+          model={model}
+          reasoningEffort={effort}
+          permissionPreset={permission}
+          approvalPolicy={approvalPolicy}
+        />
         {error && (
           <div className="notice error global-error" role="alert">
             <span>{error}</span>

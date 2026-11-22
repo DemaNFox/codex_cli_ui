@@ -3133,3 +3133,49 @@ button:disabled {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.chat-schedule {
+  padding: 0.35rem clamp(0.75rem, 2vw, 1.5rem);
+  border-bottom: 1px solid var(--border, #30353a);
+  min-width: 0;
+}
+.chat-schedule > button {
+  font-size: 0.82rem;
+}
+.chat-schedule > small {
+  display: block;
+  color: #9ba8b7;
+  overflow-wrap: anywhere;
+}
+.chat-schedule-details {
+  display: grid;
+  gap: 0.6rem;
+  max-width: 52rem;
+  padding: 0.5rem 0;
+}
+.chat-schedule-details label {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.82rem;
+}
+.chat-schedule-details textarea,
+.chat-schedule-details input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.chat-schedule-details input[type='number'] {
+  max-width: 8rem;
+}
+.chat-schedule-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.chat-schedule-details p,
+.chat-schedule-details li {
+  overflow-wrap: anywhere;
+}
+.chat-schedule-error {
+  color: #ff9b9b;
+}

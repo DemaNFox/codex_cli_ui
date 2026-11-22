@@ -28,6 +28,17 @@ Browser
   the first resumed turn. Runner mode never widens an explicit `read-only` or `workspace-write` selection;
   only `full-access` maps to Codex `danger-full-access`, including under the host-admin identity.
 - The backend projects safe, normalized events to per-thread SSE streams. Reconnect uses the last event ID and the durable event journal.
+- Chat schedules and their run history are stored in the Web SQLite database. A single server tick reserves
+  each due occurrence and its queued turn in one transaction; the existing queue performs the Codex start,
+  resource/limit checks and unknown-outcome reconciliation. The next due time is calculated only after the
+  turn and its subagents are terminal, so missed intervals do not multiply. Pause/stop affect future starts,
+  not an already running turn. Scheduled user input carries a `source: schedule` marker in the safe event
+  journal, preserving one shared transcript across devices.
+- The `chat_schedule` MCP tool is installed only for the server-managed Codex runner. It connects to a
+  group-restricted Unix socket in the Web data directory and receives a thread ID from Codex's tool-call
+  metadata. The API bounds the action to that chat, checks the current user command for mutations, and is the
+  sole writer of schedules; the runner cannot write Web SQLite. Browser controls use normal session, Origin
+  and CSRF checks. The socket is local to the host and is never an HTTP endpoint.
 - Subagent lifecycle notifications are projected into a server-owned table keyed by the root chat and are
   published as safe SSE state snapshots. The projection includes public identity, hierarchy, model, effort,
   exact lifecycle state and timestamps, but never the delegated prompt or chain-of-thought. Every authenticated

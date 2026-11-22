@@ -1376,6 +1376,145 @@ describe('security and repository boundary', () => {
 });
 
 describe('Codex routes', () => {
+  it('persists a schedule, starts sequential turns in one chat, and stops future runs', async () => {
+    const { app, appServer, projectPath, repository } = await fixture();
+    const session = await login(app);
+    const project = await createProject(app, projectPath, session.headers);
+    const threadId = await createThread(app, project.id, session.headers);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/threads/${threadId}/schedule`,
+          payload: { instruction: 'not authorized', intervalSeconds: 60 },
+        })
+      ).statusCode,
+    ).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/threads/${threadId}/schedule`,
+          headers: { cookie: session.cookie, origin: 'https://codex.test' },
+          payload: { instruction: 'no csrf', intervalSeconds: 60 },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/threads/${threadId}/schedule`,
+          headers: session.headers,
+          payload: { instruction: 'too early', intervalSeconds: 60 },
+        })
+      ).statusCode,
+    ).toBe(409);
+    repository.appendEvent({
+      threadId,
+      turnId: 'seed-turn',
+      kind: 'user-message',
+      phase: 'completed',
+      payload: { text: 'Start chat' },
+    });
+    const created = await app.inject({
+      method: 'POST',
+      url: `/api/threads/${threadId}/schedule`,
+      headers: session.headers,
+      payload: { instruction: 'Check the current queue', intervalSeconds: 60 },
+    });
+    expect(created.statusCode).toBe(201);
+    const scheduleId = created.json<{ data: { id: string } }>().data.id;
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/threads/${threadId}/schedule`,
+          headers: session.headers,
+          payload: { instruction: 'duplicate', intervalSeconds: 60 },
+        })
+      ).statusCode,
+    ).toBe(409);
+    repository.database
+      .prepare("UPDATE chat_schedules SET next_run_at='2000-01-01T00:00:00.000Z' WHERE id=?")
+      .run(scheduleId);
+    repository.updateThreadRuntime(threadId, { status: 'active', activeTurnId: 'busy-turn' });
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(appServer.requests.filter((entry) => entry.method === 'turn/start')).toHaveLength(0);
+    repository.updateThreadRuntime(threadId, { status: 'idle', activeTurnId: null });
+    await vi.waitFor(
+      () =>
+        expect(appServer.requests.filter((entry) => entry.method === 'turn/start')).toHaveLength(1),
+      { timeout: 3_000 },
+    );
+    let snapshot = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/threads/${threadId}/schedule`,
+        headers: session.headers,
+      })
+    ).json<{
+      data: {
+        runs: Array<{ turnId: string | null; state: string }>;
+        schedule: { nextRunAt: string | null };
+      };
+    }>().data;
+    expect(snapshot.runs).toHaveLength(1);
+    expect(snapshot.runs[0]?.turnId).toBe('turn-1');
+    expect(snapshot.schedule.nextRunAt).toBeNull();
+    appServer.setThreadStatus(threadId, 'idle');
+    appServer.emit({
+      method: 'turn/completed',
+      params: { threadId, turn: { id: 'turn-1', status: 'completed' } },
+    });
+    await vi.waitFor(
+      async () => {
+        const result = (
+          await app.inject({
+            method: 'GET',
+            url: `/api/threads/${threadId}/schedule`,
+            headers: session.headers,
+          })
+        ).json<{ data: { runs: Array<{ state: string }> } }>().data;
+        expect(result.runs[0]?.state).toBe('completed');
+      },
+      { timeout: 3_000 },
+    );
+    repository.database
+      .prepare("UPDATE chat_schedules SET next_run_at='2000-01-02T00:00:00.000Z' WHERE id=?")
+      .run(scheduleId);
+    await vi.waitFor(
+      () =>
+        expect(appServer.requests.filter((entry) => entry.method === 'turn/start')).toHaveLength(2),
+      { timeout: 3_000 },
+    );
+    snapshot = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/threads/${threadId}/schedule`,
+        headers: session.headers,
+      })
+    ).json<{ data: typeof snapshot }>().data;
+    expect(snapshot.runs).toHaveLength(2);
+    expect(snapshot.runs[0]?.turnId).toBe('turn-2');
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/threads/${threadId}/schedule`,
+          headers: session.headers,
+          payload: { action: 'stop' },
+        })
+      ).statusCode,
+    ).toBe(200);
+    appServer.setThreadStatus(threadId, 'idle');
+    appServer.emit({
+      method: 'turn/completed',
+      params: { threadId, turn: { id: 'turn-2', status: 'completed' } },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(appServer.requests.filter((entry) => entry.method === 'turn/start')).toHaveLength(2);
+  }, 12_000);
   it('exposes transcription capability and protects the paid endpoint with auth, Origin and CSRF', async () => {
     const client = new FakeAudioTranscriptionClient();
     const { app } = await fixture(

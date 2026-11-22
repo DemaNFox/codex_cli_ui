@@ -58,9 +58,12 @@ import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { constants as fsConstants, lstatSync, type BigIntStats } from 'node:fs';
 import { open, realpath, stat, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { Readable } from 'node:stream';
 import { z } from 'zod';
+import { ChatScheduleStore } from './schedules.js';
+import { ScheduleToolSocket, type ScheduleToolRequest } from './schedule-tool-socket.js';
 
 import {
   AppServerRequestError,
@@ -1062,6 +1065,7 @@ function resumeThreadParams(input: {
   model: string | null | undefined;
   reasoningEffort: string | null | undefined;
   executionAgentLimit: number | undefined;
+  scheduleMcpConfig?: Record<string, unknown>;
 }): Record<string, unknown> {
   const resumeConfig = {
     ...(input.reasoningEffort === null || input.reasoningEffort === undefined
@@ -1070,6 +1074,7 @@ function resumeThreadParams(input: {
     ...(input.executionAgentLimit === undefined
       ? {}
       : { agents: { max_threads: input.executionAgentLimit } }),
+    ...(input.scheduleMcpConfig ?? {}),
   };
   return {
     threadId: input.threadId,
@@ -1123,6 +1128,24 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
       address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1',
   });
   const auth = new AuthService(config, repository);
+  const schedules = new ChatScheduleStore(repository.database);
+  let scheduleTimer: NodeJS.Timeout | null = null;
+  let lastScheduleError: string | null = null;
+  const scheduleToolEnabled = process.platform !== 'win32' && path.isAbsolute(config.databasePath);
+  const scheduleSocketPath = path.join(path.dirname(config.databasePath), 'schedule-tool.sock');
+  const scheduleMcpConfig = !scheduleToolEnabled
+    ? {}
+    : {
+        mcp_servers: {
+          codex_web_schedule: {
+            command: process.execPath,
+            args: [
+              path.join(path.dirname(fileURLToPath(import.meta.url)), 'schedule-mcp.js'),
+              scheduleSocketPath,
+            ],
+          },
+        },
+      };
   const pushDispatcher = dependencies.pushSender
     ? new PushNotificationDispatcher(repository, dependencies.pushSender)
     : undefined;
@@ -3060,6 +3083,11 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
       });
     }
     if (message.method === 'turn/completed' && normalized.turnId) {
+      schedules.terminal(
+        normalized.threadId,
+        normalized.turnId,
+        terminalPushStatus(message) === 'completed' ? 'Завершено' : 'Ошибка выполнения',
+      );
       uncertainTurnStartThreads.delete(normalized.threadId);
       const currentTurnId =
         repository.getThread(normalized.threadId)?.activeTurnId ??
@@ -3327,7 +3355,13 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
   });
 
   app.addHook('onReady', async () => {
-    await appServer.start();
+    if (scheduleToolSocket) await scheduleToolSocket.start();
+    try {
+      await appServer.start();
+    } catch (error) {
+      await scheduleToolSocket?.close();
+      throw error;
+    }
     if (unreconciledInterruptedTurns.size > 0) await reconcileStaleExecutionCapacity();
     pushDispatcher?.start();
     if (dependencies.resourceBroker) void reconcileStartupResources();
@@ -3335,9 +3369,14 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
     requestQueuedTurnDispatch();
     if (repository.hasBlockedRateLimitContinuations()) requestRateLimitRecovery();
     scheduleExecutionReconciliation();
+    scheduleTimer = setInterval(() => void runScheduleTick(), 1_000);
+    scheduleTimer.unref();
+    void runScheduleTick();
   });
   app.addHook('onClose', async () => {
     serverClosing = true;
+    if (scheduleTimer) clearInterval(scheduleTimer);
+    await scheduleToolSocket?.close();
     if (resourceStartupRetry) clearTimeout(resourceStartupRetry);
     if (codexUpdateStartupRetry) clearTimeout(codexUpdateStartupRetry);
     if (attachmentFileDeletionRetry) clearTimeout(attachmentFileDeletionRetry);
@@ -3998,7 +4037,8 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
           sandbox: sandboxMode(preset),
           config:
             (reasoningEffort === null || reasoningEffort === undefined) &&
-            configuredAgentLimit === null
+            configuredAgentLimit === null &&
+            Object.keys(scheduleMcpConfig).length === 0
               ? null
               : {
                   ...(reasoningEffort === null || reasoningEffort === undefined
@@ -4007,6 +4047,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
                   ...(configuredAgentLimit === null
                     ? {}
                     : { agents: { max_threads: configuredAgentLimit } }),
+                  ...scheduleMcpConfig,
                 },
           ephemeral: false,
           serviceName: 'codex-web-ui',
@@ -4618,6 +4659,8 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
       repository.updateThreadRuntime(record.threadId, { status: 'active', activeTurnId: turnId });
     }
     if (!repository.completeQueuedTurn(record.id, turnId, record.accountFingerprint)) return false;
+    const scheduledRun = schedules.runForQueuedTurn(record.id);
+    if (scheduledRun) schedules.started(record.id, turnId);
     unknownQueuedTurnReconcileDueAt.delete(record.id);
     publishQueueChanged(record.threadId);
     const userEvent = repository.appendEvent({
@@ -4626,7 +4669,17 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
       kind: 'user-message',
       phase: 'completed',
       payload: sanitizeEventPayload(
-        { text: record.request.text, attachments: attachments.map(publicAttachment) },
+        {
+          text: record.request.text,
+          attachments: attachments.map(publicAttachment),
+          ...(scheduledRun
+            ? {
+                source: 'schedule',
+                scheduleId: scheduledRun.scheduleId,
+                scheduleRunId: scheduledRun.id,
+              }
+            : {}),
+        },
         config.maxEventBytes,
       ),
     });
@@ -4783,6 +4836,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
               model: claimed.request.model ?? project.defaultModel,
               reasoningEffort: claimed.request.reasoningEffort ?? project.defaultReasoningEffort,
               executionAgentLimit,
+              scheduleMcpConfig,
             }),
           ),
         );
@@ -4847,6 +4901,8 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
       );
       if (!repository.completeQueuedTurn(claimed.id, result.turn.id, resetAccountFingerprint))
         throw new HttpError(409, 'IDEMPOTENCY_OUTCOME_UNKNOWN');
+      const scheduledRun = schedules.runForQueuedTurn(claimed.id);
+      if (scheduledRun) schedules.started(claimed.id, result.turn.id);
       publishQueueChanged(thread.id);
       performanceState(thread.id, result.turn.id).startedAtMono ??= turnStartIssuedAtMono;
       setActiveTurn(thread.id, result.turn.id);
@@ -4857,7 +4913,17 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
         kind: 'user-message',
         phase: 'completed',
         payload: sanitizeEventPayload(
-          { text: claimed.request.text, attachments: attachments.map(publicAttachment) },
+          {
+            text: claimed.request.text,
+            attachments: attachments.map(publicAttachment),
+            ...(scheduledRun
+              ? {
+                  source: 'schedule',
+                  scheduleId: scheduledRun.scheduleId,
+                  scheduleRunId: scheduledRun.id,
+                }
+              : {}),
+          },
           config.maxEventBytes,
         ),
       });
@@ -4876,9 +4942,13 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
     } catch (error) {
       if (turnStartIssued && !turnStartWasDefinitelyNotAccepted(error)) {
         repository.markQueuedTurnUnknown(claimed.id, 'IDEMPOTENCY_OUTCOME_UNKNOWN');
+        schedules.needsReview(claimed.id);
         publishQueueChanged(claimed.threadId);
         requestQueuedTurnDispatch();
-      } else repository.requeueTurn(claimed.id);
+      } else {
+        repository.requeueTurn(claimed.id);
+        schedules.deferred(claimed.id);
+      }
       repository.audit(
         'turn.queue.dispatch',
         turnStartIssued && !turnStartWasDefinitelyNotAccepted(error) ? 'unknown' : 'deferred',
@@ -5010,6 +5080,185 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
       queuedTurnRetry.unref();
     });
   };
+
+  let scheduleTickBusy = false;
+  const runScheduleTick = (): void => {
+    if (scheduleTickBusy || serverClosing) return;
+    scheduleTickBusy = true;
+    try {
+      for (const run of schedules.listOpenRuns()) {
+        if (run.state === 'queued' || run.state === 'needsReview') {
+          const queued = repository.getQueuedTurn(run.queuedTurnId);
+          if (queued?.status === 'unknown') schedules.needsReview(run.queuedTurnId);
+          if (queued) continue;
+          const recoveredTurnId = schedules.recoverStarted(run.id);
+          if (recoveredTurnId) schedules.started(run.queuedTurnId, recoveredTurnId);
+          else schedules.finish(run.id, 'Запуск не подтверждён');
+          continue;
+        }
+        if (!run.turnId) continue;
+        const terminal = run.result ?? schedules.recoverTerminal(run.threadId, run.turnId);
+        const thread = repository.getThread(run.threadId);
+        if (
+          terminal &&
+          thread &&
+          thread.status !== 'active' &&
+          thread.activeTurnId === null &&
+          repository.countActiveSubagentsForRoot(run.threadId) === 0 &&
+          !nativeActiveThreads.has(run.threadId) &&
+          !treeBusyThreads.has(run.threadId)
+        )
+          schedules.finish(run.id, terminal);
+      }
+      if (
+        !appServer.ready ||
+        upgradeDrainRequested() ||
+        codexUpdateInterlocked ||
+        accountLoginInterlocked ||
+        rateLimitRecoveryInterlocked ||
+        unreconciledInterruptedTurns.size > 0
+      )
+        return;
+      for (const schedule of schedules.listDue(new Date().toISOString())) {
+        const thread = repository.getThread(schedule.threadId);
+        const project = thread && repository.getProject(thread.projectId);
+        if (!thread || thread.archived || !project || project.archived) {
+          schedules.pauseUnavailable(schedule.id, 'Чат или проект недоступен');
+          continue;
+        }
+        if (
+          thread.status === 'active' ||
+          thread.activeTurnId ||
+          activeTurnIdForThread(thread.id) ||
+          nativeActiveThreads.has(thread.id) ||
+          treeBusyThreads.has(thread.id) ||
+          repository.countActiveSubagentsForRoot(thread.id) > 0 ||
+          schedules.isThreadBlocked(thread.id)
+        )
+          continue;
+        const run = schedules.enqueueDue(schedule.id);
+        if (run) {
+          repository.audit('schedule.run.enqueue', 'succeeded', {
+            scheduleId: schedule.id,
+            threadId: thread.id,
+            runId: run.id,
+          });
+          publishQueueChanged(thread.id);
+          requestQueuedTurnDispatch();
+        }
+      }
+      lastScheduleError = null;
+    } catch {
+      lastScheduleError = 'Ошибка обработки расписания; сервер повторит попытку.';
+    } finally {
+      scheduleTickBusy = false;
+    }
+  };
+
+  const scheduleToolSocket = !scheduleToolEnabled
+    ? null
+    : new ScheduleToolSocket(scheduleSocketPath, (raw: ScheduleToolRequest) => {
+        const input = z
+          .object({
+            threadId: z.string().min(1).max(200),
+            action: z.enum(['create', 'get', 'update', 'pause', 'resume', 'stop']),
+            instruction: z.string().trim().min(1).max(20_000).optional(),
+            intervalSeconds: z.number().int().min(60).max(86_400).optional(),
+          })
+          .parse(raw);
+        const thread = repository.getThread(input.threadId);
+        if (!thread) throw new Error('SCHEDULE_THREAD_NOT_FOUND');
+        const current = schedules.getForThread(thread.id);
+        if (input.action === 'get')
+          return {
+            schedule: schedules.getLatestForThread(thread.id),
+            runs: current ? schedules.listRuns(current.id) : [],
+          };
+        const activeTurnId = activeTurnIdForThread(thread.id) ?? thread.activeTurnId;
+        if (!activeTurnId) throw new Error('SCHEDULE_USER_COMMAND_REQUIRED');
+        const latest = repository.database
+          .prepare(
+            `SELECT payload_json FROM events
+        WHERE thread_id=? AND turn_id=? AND kind='user-message'
+        ORDER BY id DESC LIMIT 1`,
+          )
+          .get(thread.id, activeTurnId) as { payload_json: string } | undefined;
+        const payload = latest
+          ? (JSON.parse(latest.payload_json) as { text?: unknown; source?: unknown })
+          : null;
+        const userText =
+          payload?.source === 'schedule'
+            ? ''
+            : typeof payload?.text === 'string'
+              ? payload.text
+              : '';
+        if (!/(расписан|периодическ|каждые|регулярн|повторяй|schedule|every)/i.test(userText))
+          throw new Error('SCHEDULE_USER_COMMAND_REQUIRED');
+        const verb =
+          input.action === 'create'
+            ? /(проверк|созда|запуст|делай|повтор|монитор|check|create)/i
+            : input.action === 'stop'
+              ? /(останов|отмен|выключ|stop|cancel)/i
+              : input.action === 'pause'
+                ? /(приостанов|пауз|pause)/i
+                : input.action === 'resume'
+                  ? /(возобнов|продолж|resume)/i
+                  : /(измени|поменя|обнов|update|change)/i;
+        if (!verb.test(userText)) throw new Error('SCHEDULE_USER_COMMAND_REQUIRED');
+        if (input.action === 'create') {
+          if (current) throw new Error('SCHEDULE_EXISTS');
+          if (thread.archived) throw new Error('THREAD_ARCHIVED');
+          const project = repository.getProject(thread.projectId);
+          if (!project) throw new Error('THREAD_PROJECT_MISSING');
+          requireProjectWorkAllowed(project);
+          if (!input.instruction || !input.intervalSeconds)
+            throw new Error('SCHEDULE_INSTRUCTION_AND_INTERVAL_REQUIRED');
+          const intentRow = repository.database
+            .prepare(
+              'SELECT request_json FROM turn_execution_intents WHERE thread_id=? AND turn_id=?',
+            )
+            .get(thread.id, activeTurnId) as { request_json: string } | undefined;
+          const activeRequest = intentRow
+            ? startTurnRequestSchema.safeParse(JSON.parse(intentRow.request_json))
+            : null;
+          const selected = activeRequest?.success ? activeRequest.data : null;
+          const created = schedules.create({
+            owner: 'local-admin',
+            threadId: thread.id,
+            instruction: input.instruction,
+            intervalSeconds: input.intervalSeconds,
+            request: {
+              ...(selected?.model ? { model: selected.model } : {}),
+              ...(selected?.reasoningEffort ? { reasoningEffort: selected.reasoningEffort } : {}),
+              permissionPreset: selected?.permissionPreset ?? project.defaultPermissionPreset,
+              ...(selected?.approvalPolicy ? { approvalPolicy: selected.approvalPolicy } : {}),
+            },
+          });
+          repository.audit('schedule.tool.create', 'succeeded', {
+            scheduleId: created.id,
+            threadId: thread.id,
+          });
+          return created;
+        }
+        if (!current) throw new Error('SCHEDULE_NOT_FOUND');
+        const updated = schedules.update(current.id, {
+          ...(input.instruction ? { instruction: input.instruction } : {}),
+          ...(input.intervalSeconds ? { intervalSeconds: input.intervalSeconds } : {}),
+          ...(input.action === 'pause'
+            ? { state: 'paused' as const }
+            : input.action === 'resume'
+              ? { state: 'active' as const }
+              : input.action === 'stop'
+                ? { state: 'stopped' as const }
+                : {}),
+        });
+        repository.audit('schedule.tool.update', 'succeeded', {
+          scheduleId: current.id,
+          threadId: thread.id,
+          action: input.action,
+        });
+        return updated;
+      });
 
   const publicRemoteTask = (record: RemoteTaskRecord) => {
     const thread = record.threadId ? repository.getThread(record.threadId) : undefined;
@@ -5258,13 +5507,16 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
           approvalsReviewer: 'user',
           sandbox: sandboxMode(preset),
           config:
-            reasoningEffort === null && configuredAgentLimit === null
+            reasoningEffort === null &&
+            configuredAgentLimit === null &&
+            Object.keys(scheduleMcpConfig).length === 0
               ? null
               : {
                   ...(reasoningEffort === null ? {} : { model_reasoning_effort: reasoningEffort }),
                   ...(configuredAgentLimit === null
                     ? {}
                     : { agents: { max_threads: configuredAgentLimit } }),
+                  ...scheduleMcpConfig,
                 },
           ephemeral: false,
           serviceName: 'codex-web-ui',
@@ -5473,6 +5725,94 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
     const id = parseId(request);
     if (!repository.getThread(id)) throw new HttpError(404, 'THREAD_NOT_FOUND');
     return { data: repository.listVisibleQueuedTurns(id).map(publicQueuedTurn) };
+  });
+
+  const scheduleInputSchema = z.object({
+    instruction: z.string().trim().min(1).max(20_000),
+    intervalSeconds: z.number().int().min(60).max(86_400),
+    model: z.string().min(1).max(120).optional(),
+    reasoningEffort: z.string().min(1).max(40).optional(),
+    permissionPreset: z.enum(['read-only', 'workspace-write', 'full-access']).optional(),
+    approvalPolicy: z.enum(['untrusted', 'on-request', 'never']).optional(),
+  });
+  const scheduleUpdateSchema = z
+    .object({
+      instruction: z.string().trim().min(1).max(20_000).optional(),
+      intervalSeconds: z.number().int().min(60).max(86_400).optional(),
+      action: z.enum(['pause', 'resume', 'stop']).optional(),
+    })
+    .refine((input) => Object.keys(input).length > 0);
+
+  app.get('/api/threads/:id/schedule', (request) => {
+    auth.authenticate(request);
+    const id = parseId(request);
+    if (!repository.getThread(id)) throw new HttpError(404, 'THREAD_NOT_FOUND');
+    const schedule = schedules.getLatestForThread(id);
+    return {
+      data: {
+        schedule,
+        runs: schedule ? schedules.listRuns(schedule.id) : [],
+        runtimeAvailable: appServer.ready,
+        runtimeError: lastScheduleError,
+      },
+    };
+  });
+
+  app.post('/api/threads/:id/schedule', (request, reply) => {
+    csrfGuard(auth, request);
+    const id = parseId(request);
+    const input = scheduleInputSchema.parse(request.body);
+    const thread = repository.getThread(id);
+    if (!thread) throw new HttpError(404, 'THREAD_NOT_FOUND');
+    if (thread.archived) throw new HttpError(409, 'THREAD_ARCHIVED');
+    if (repository.listEvents(id, 0, 1).length === 0)
+      throw new HttpError(
+        409,
+        'SCHEDULE_REQUIRES_PERSISTED_CHAT',
+        'Сначала отправьте сообщение в чат.',
+      );
+    const project = repository.getProject(thread.projectId);
+    if (!project) throw new HttpError(409, 'THREAD_PROJECT_MISSING');
+    requireProjectWorkAllowed(project);
+    if (schedules.getForThread(id)) throw new HttpError(409, 'SCHEDULE_EXISTS');
+    const schedule = schedules.create({
+      owner: 'local-admin',
+      threadId: id,
+      instruction: input.instruction,
+      intervalSeconds: input.intervalSeconds,
+      request: {
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
+        permissionPreset: input.permissionPreset ?? project.defaultPermissionPreset,
+        ...(input.approvalPolicy ? { approvalPolicy: input.approvalPolicy } : {}),
+      },
+    });
+    repository.audit('schedule.create', 'succeeded', { scheduleId: schedule.id, threadId: id });
+    return reply.code(201).send({ data: schedule });
+  });
+
+  app.patch('/api/threads/:id/schedule', (request) => {
+    csrfGuard(auth, request);
+    const id = parseId(request);
+    const input = scheduleUpdateSchema.parse(request.body);
+    const schedule = schedules.getForThread(id);
+    if (!schedule) throw new HttpError(404, 'SCHEDULE_NOT_FOUND');
+    const updated = schedules.update(schedule.id, {
+      ...(input.instruction ? { instruction: input.instruction } : {}),
+      ...(input.intervalSeconds ? { intervalSeconds: input.intervalSeconds } : {}),
+      ...(input.action
+        ? {
+            state:
+              input.action === 'pause' ? 'paused' : input.action === 'stop' ? 'stopped' : 'active',
+          }
+        : {}),
+    });
+    repository.audit('schedule.update', 'succeeded', {
+      scheduleId: schedule.id,
+      threadId: id,
+      action: input.action ?? 'edit',
+    });
+    return { data: updated };
   });
 
   app.post('/api/threads/:id/queued-turns/:queuedTurnId/reconcile', async (request) => {
@@ -5766,6 +6106,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
                 model: input.model ?? project.defaultModel,
                 reasoningEffort: input.reasoningEffort ?? project.defaultReasoningEffort,
                 executionAgentLimit,
+                scheduleMcpConfig,
               }),
             ),
           );

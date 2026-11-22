@@ -18,6 +18,15 @@ transcribes it through the server and places the resulting text in the composer 
 It uses the official Codex app-server protocol over local stdio; the app-server transport
 is never exposed publicly.
 
+An existing chat can also have one periodic task. In its Schedule panel, enter the instruction and an interval
+from 1 minute to 24 hours, then create, edit, pause, resume or stop it. Send the first chat message before
+creating a schedule so Codex has persisted that chat. An explicit chat request such as
+“check new logical stops every 5 minutes until I say stop” can use the restricted `chat_schedule` Codex tool.
+Each due occurrence joins the normal durable turn queue and starts a separate turn in the same chat. The
+panel shows the last result, next due time and recent runs; the transcript labels scheduled input separately
+from user messages. A busy chat, pending approval or uncertain start defers the occurrence without producing
+a catch-up burst. Stopping the schedule prevents future turns and does not interrupt the current turn.
+
 The workspace uses one navigation sidebar: projects expand to their chats, each project has its own new-chat
 action and archived chats remain recoverable from the project menu. Entire idle projects can also be archived
 to remove them and their chats from the working sidebar, then restored without deleting history. The composer stays pinned while a long

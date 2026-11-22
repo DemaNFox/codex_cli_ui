@@ -3201,6 +3201,23 @@ export class SqliteRepository {
     threadId: string,
     events: readonly Omit<SafeEvent, 'id' | 'createdAt'>[],
   ): SafeEvent[] {
+    const scheduledUserMessages = new Map(
+      this.listEvents(threadId, 0)
+        .filter(
+          (event) =>
+            event.kind === 'user-message' &&
+            event.turnId !== null &&
+            event.payload.source === 'schedule',
+        )
+        .map((event) => [event.turnId!, event.payload] as const),
+    );
+    events = events.map((event) => {
+      const saved =
+        event.kind === 'user-message' && event.turnId
+          ? scheduledUserMessages.get(event.turnId)
+          : undefined;
+      return saved && saved.text === event.payload.text ? { ...event, payload: saved } : event;
+    });
     const fingerprint = (event: Omit<SafeEvent, 'id' | 'createdAt'>): string => {
       const canonicalJson = (value: unknown): string => {
         if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
