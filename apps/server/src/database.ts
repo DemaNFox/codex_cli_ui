@@ -832,6 +832,8 @@ export class SqliteRepository {
       );
     if (!columns.some((column) => column.name === 'desktop_client_id'))
       this.database.exec('ALTER TABLE queued_turns ADD COLUMN desktop_client_id TEXT');
+    if (!columns.some((column) => column.name === 'desktop_preset'))
+      this.database.exec('ALTER TABLE queued_turns ADD COLUMN desktop_preset TEXT');
     if (!columns.some((column) => column.name === 'origin_turn_id'))
       this.database.exec('ALTER TABLE queued_turns ADD COLUMN origin_turn_id TEXT');
     if (!columns.some((column) => column.name === 'account_fingerprint'))
@@ -848,6 +850,8 @@ export class SqliteRepository {
       .all() as unknown as { name: string }[];
     if (!columns.some((column) => column.name === 'account_fingerprint'))
       this.database.exec('ALTER TABLE turn_execution_intents ADD COLUMN account_fingerprint TEXT');
+    if (!columns.some((column) => column.name === 'desktop_preset'))
+      this.database.exec('ALTER TABLE turn_execution_intents ADD COLUMN desktop_preset TEXT');
     this.database.exec(`
       DELETE FROM turn_execution_intents
       WHERE turn_id NOT IN (
@@ -2591,20 +2595,15 @@ export class SqliteRepository {
   activeExecution(threadId: string) {
     const row = this.database
       .prepare(
-        `SELECT i.turn_id, json_extract(i.request_json,'$.permissionPreset') AS permissionPreset,
+        `SELECT i.desktop_preset, i.turn_id, json_extract(i.request_json,'$.permissionPreset') AS permissionPreset,
     json_extract(i.request_json,'$.approvalPolicy') AS approvalPolicy FROM turn_execution_intents i JOIN threads t ON t.id=i.thread_id AND t.active_turn_id=i.turn_id WHERE t.id=?`,
       )
       .get(threadId);
     if (!row) return null;
-    const elevated = this.database
-      .prepare(
-        "SELECT 1 FROM audit_events WHERE action='desktop.dispatch.full' AND json_extract(metadata_json,'$.turnId')=? AND json_extract(metadata_json,'$.threadId')=? ORDER BY id DESC LIMIT 1",
-      )
-      .get(row.turn_id!, threadId);
     return {
       turnId: row.turn_id,
-      permissionPreset: elevated ? 'full-access' : row.permissionPreset,
-      approvalPolicy: elevated ? 'never' : row.approvalPolicy,
+      permissionPreset: row.desktop_preset ?? row.permissionPreset,
+      approvalPolicy: row.desktop_preset === 'full-access' ? 'never' : row.approvalPolicy,
     };
   }
 
@@ -3168,13 +3167,17 @@ export class SqliteRepository {
     );
   }
 
-  setQueuedTurnAccountFingerprint(id: number, accountFingerprint: string | null): boolean {
+  setQueuedTurnAccountFingerprint(
+    id: number,
+    accountFingerprint: string | null,
+    desktopPreset: 'full-access' | 'read-only' | null = null,
+  ): boolean {
     return (
       this.database
         .prepare(
-          "UPDATE queued_turns SET account_fingerprint=?,updated_at=? WHERE id=? AND status='dispatching'",
+          "UPDATE queued_turns SET account_fingerprint=?,desktop_preset=?,updated_at=? WHERE id=? AND status='dispatching'",
         )
-        .run(accountFingerprint, new Date().toISOString(), id).changes === 1
+        .run(accountFingerprint, desktopPreset, new Date().toISOString(), id).changes === 1
     );
   }
 
@@ -3226,10 +3229,16 @@ export class SqliteRepository {
     try {
       this.database
         .prepare(
-          `INSERT INTO turn_execution_intents(turn_id,thread_id,request_json,account_fingerprint,created_at)
-           VALUES(?,?,?,?,?) ON CONFLICT(turn_id) DO NOTHING`,
+          `INSERT INTO turn_execution_intents(turn_id,thread_id,request_json,account_fingerprint,created_at,desktop_preset)
+           VALUES(?,?,?,?,?,(SELECT desktop_preset FROM queued_turns WHERE id=?)) ON CONFLICT(turn_id) DO NOTHING`,
         )
-        .run(turnId, record.threadId, JSON.stringify(record.request), accountFingerprint, now);
+        .run(turnId, record.threadId, JSON.stringify(record.request), accountFingerprint, now, id);
+      if (
+        this.database
+          .prepare("SELECT 1 FROM queued_turns WHERE id=? AND desktop_preset='full-access'")
+          .get(id)
+      )
+        this.audit('desktop.dispatch.full', 'succeeded', { threadId: record.threadId, turnId });
       if (record.request.attachmentIds.length > 0)
         this.database
           .prepare('UPDATE attachments SET turn_id=? WHERE thread_id=? AND turn_id=?')

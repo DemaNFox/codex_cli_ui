@@ -5551,6 +5551,10 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
       const account = await enforceIncludedUsageOnly(claimed.request.model ?? project.defaultModel);
       // Only the final turn gets the operator-selected permissions. Never copy an
       // elevation into a later schedule, quota recovery or cross-account resume.
+      const currentProject = repository.getProject(project.id);
+      if (!currentProject || currentProject.path !== project.path)
+        throw new HttpError(404, 'PROJECT_NOT_FOUND');
+      requireProjectWorkAllowed(currentProject);
       const binding = config.trustedDesktop;
       const desktop = claimed.desktopClientId
         ? repository.getClientToken(claimed.desktopClientId)
@@ -5568,7 +5572,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
         project.id === binding.projectId &&
         turnCwd === binding.cwd &&
         account === binding.account &&
-        project.defaultPermissionPreset !== 'read-only' &&
+        currentProject.defaultPermissionPreset !== 'read-only' &&
         claimed.request.permissionPreset === 'workspace-write' &&
         prefs?.permissionPreset === 'full-access' &&
         prefs.approvalPolicy === 'never' &&
@@ -5578,7 +5582,18 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
           )
           .get(thread.id, project.id, desktop.id)
       );
-      if (!repository.setQueuedTurnAccountFingerprint(claimed.id, resetAccountFingerprint))
+      const desktopPreset = trusted
+        ? 'full-access'
+        : claimed.desktopClientId && currentProject.defaultPermissionPreset === 'read-only'
+          ? 'read-only'
+          : null;
+      if (
+        !repository.setQueuedTurnAccountFingerprint(
+          claimed.id,
+          resetAccountFingerprint,
+          desktopPreset,
+        )
+      )
         return 'wait';
       requireExecutionOwner(project.id, thread.id);
       turnStartIssued = true;
@@ -5594,9 +5609,9 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
           approvalPolicy: trusted ? 'never' : claimed.request.approvalPolicy,
           approvalsReviewer: 'user',
           sandboxPolicy: sandboxPolicy(
-            trusted
-              ? 'full-access'
-              : (claimed.request.permissionPreset ?? project.defaultPermissionPreset),
+            desktopPreset ??
+              claimed.request.permissionPreset ??
+              currentProject.defaultPermissionPreset,
             turnCwd,
           ),
         }),
@@ -5609,11 +5624,6 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
           : null;
       if (!repository.completeQueuedTurn(claimed.id, result.turn.id, recoveryBinding))
         throw new HttpError(409, 'IDEMPOTENCY_OUTCOME_UNKNOWN');
-      if (trusted)
-        repository.audit('desktop.dispatch.full', 'succeeded', {
-          threadId: thread.id,
-          turnId: result.turn.id,
-        });
       const scheduledRun = schedules.runForQueuedTurn(claimed.id);
       if (scheduledRun) schedules.started(claimed.id, result.turn.id);
       publishQueueChanged(thread.id);
