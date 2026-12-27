@@ -3154,7 +3154,11 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
           });
         requestRateLimitRecovery();
       } else if (recoverProfile) {
-        const failure = { threadId: normalized.threadId, turnId: normalized.turnId };
+        const failure = {
+          threadId: normalized.threadId,
+          turnId: normalized.turnId,
+          exhausted: quotaError === 'usageLimitExceeded',
+        };
         if (profileBusy) {
           quotaDuringCheck = failure;
         } else tryAutoProfile(failure);
@@ -5410,7 +5414,13 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
           ),
         }),
       );
-      if (!repository.completeQueuedTurn(claimed.id, result.turn.id, resetAccountFingerprint))
+      // A verified handoff binds this dispatch only. Do not opt the destination
+      // into reset recovery when it has no enabled reset preference.
+      const recoveryBinding =
+        resetAccountFingerprint && repository.getAutoRateLimitReset(resetAccountFingerprint).enabled
+          ? resetAccountFingerprint
+          : null;
+      if (!repository.completeQueuedTurn(claimed.id, result.turn.id, recoveryBinding))
         throw new HttpError(409, 'IDEMPOTENCY_OUTCOME_UNKNOWN');
       const scheduledRun = schedules.runForQueuedTurn(claimed.id);
       if (scheduledRun) schedules.started(claimed.id, result.turn.id);
@@ -7084,7 +7094,8 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
   let profileStatus = '';
   let profileBusy = false;
   let profileAttemptAfter = 0;
-  type Origin = { threadId: string; turnId: string };
+  const recentlyExhausted = new Map<string, number>();
+  type Origin = { threadId: string; turnId: string; exhausted?: boolean };
   let waitingForStop: (Origin & { finish: (ok: boolean) => void }) | undefined;
   let profileJob: Promise<void> | undefined;
   let quotaDuringCheck: Origin | undefined;
@@ -7201,7 +7212,9 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
       const enrolled = settings.profiles.some((p) => p.id === source);
       if (
         !command &&
-        (!enrolled || current.remaining === null || current.remaining > settings.threshold)
+        (!enrolled ||
+          (!(failed ?? quotaDuringCheck)?.exhausted &&
+            (current.remaining === null || current.remaining > settings.threshold)))
       )
         return;
       if (command?.action === 'save' || command?.action === 'remove') {
@@ -7227,6 +7240,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
       ].filter((p) => !command || p.id === command.target);
       if (!candidates.length) throw new HttpError(409, 'PROFILE_INVALID');
       const terminal = failed ?? quotaDuringCheck;
+      if (terminal?.exhausted) recentlyExhausted.set(source, Date.now() + 15 * 60_000);
       const origin = terminal ?? activeTurnEntries()[0];
       if (terminal) await resourceApplyPromise?.catch(() => undefined);
       ensureProfileSafe(terminal ? undefined : origin);
@@ -7262,6 +7276,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
         throw new HttpError(409, 'PROFILE_EXHAUSTED');
       };
       for (const candidate of candidates) {
+        if (!command && (recentlyExhausted.get(candidate.id) ?? 0) > Date.now()) continue;
         ensureProfileSafe();
         try {
           await appServer.profileOperation({

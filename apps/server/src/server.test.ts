@@ -3531,6 +3531,7 @@ describe('Codex routes', () => {
       const threadId = await createThread(app, project.id, session.headers);
       const source = createHash('sha256').update('private-account-id').digest('hex');
       const target = createHash('sha256').update('second-id').digest('hex');
+      const third = createHash('sha256').update('third-id').digest('hex');
       const operation = vi.fn(async () => {
         appServer.generation++;
         appServer.rateLimitsResponse = {
@@ -3539,7 +3540,9 @@ describe('Codex routes', () => {
               ? 'wrong'
               : mode === 'fallback' && operation.mock.calls.length === 2
                 ? 'private-account-id'
-                : 'second-id',
+                : mode === 'quota' && operation.mock.calls.length === 2
+                  ? 'third-id'
+                  : 'second-id',
           ordinaryUsageAllowed: true,
           rateLimits: { primary: { usedPercent: mode === 'fallback' ? 95 : 1 } },
         };
@@ -3551,6 +3554,7 @@ describe('Codex routes', () => {
         profiles: [
           { id: source, name: 'A' },
           { id: target, name: 'B' },
+          ...(mode === 'quota' ? [{ id: third, name: 'C' }] : []),
         ],
       });
       const result = await app.inject({
@@ -3571,7 +3575,10 @@ describe('Codex routes', () => {
         appServer.rateLimitsResponse = {
           accountId: 'private-account-id',
           ordinaryUsageAllowed: true,
-          rateLimits: { primary: { usedPercent: 1 }, secondary: { usedPercent: 90 } },
+          rateLimits: {
+            primary: { usedPercent: 1 },
+            secondary: { usedPercent: mode === 'quota' ? 80 : 90 },
+          },
         };
         notify();
         notify();
@@ -3591,6 +3598,24 @@ describe('Codex routes', () => {
         });
         await vi.waitFor(() => expect(count('turn/start')).toBe(2));
         expect(count('turn/interrupt')).toBe(0);
+        appServer.setThreadStatus(threadId, 'idle');
+        appServer.emit({
+          method: 'turn/completed',
+          params: {
+            threadId,
+            turn: {
+              id: 'turn-2',
+              status: 'failed',
+              error: { codexErrorInfo: 'usageLimitExceeded' },
+            },
+          },
+        });
+        await vi.waitFor(() => expect(count('turn/start')).toBe(3));
+        expect(operation).toHaveBeenLastCalledWith({
+          action: 'select',
+          source: target,
+          target: third,
+        });
         return;
       }
       const pending =

@@ -24,6 +24,9 @@ def payload(route: Route, status: int, body: object) -> None:
 
 
 def main() -> int:
+    profiles = {"supported": True, "threshold": 10, "enabled": False, "status": "",
+                "remaining": 73, "active": "a"*64,
+                "profiles": [{"name": "One", "id": "a"*64}, {"name": "Two", "id": "b"*64}]}
     signed_in = False
     archived = False
     thread_name = "Переносимый чат"
@@ -279,6 +282,17 @@ def main() -> int:
                 200,
                 {"data": {**requested, "updatedAt": "2026-09-27T12:00:00.000Z"}},
             )
+        elif path == "/api/system/profiles":
+            if request.method == "POST":
+                data = request.post_data_json
+                if data["action"] == "configure":
+                    profiles.update(enabled=data["enabled"], threshold=data["threshold"])
+                elif data["action"] == "select":
+                    assert data["source"] == profiles["active"]
+                    profiles.update(active=data["target"])
+                else:
+                    raise AssertionError("unexpected profile action")
+            payload(route, 200, profiles)
         elif path == "/api/system/capabilities":
             payload(
                 route,
@@ -1481,6 +1495,25 @@ def main() -> int:
         page.get_by_role("heading", name="Фоновая задача").wait_for()
         page.goto(f"{BASE_URL}/?threadId=t1", wait_until="domcontentloaded")
         page.get_by_role("heading", name="Переносимый чат").wait_for()
+        if os.environ.get("CODEX_WEB_PROFILES_ONLY") == "1":
+            page.set_viewport_size({"width": 1440, "height": 900})
+            page.set_default_timeout(8000)
+            page.get_by_role("button", name="Открыть настройки профиля owner").click()
+            settings = page.get_by_role("dialog", name="Настройки")
+            threshold = settings.get_by_role("spinbutton", name="Остаток лимита, %")
+            assert threshold.input_value() == "10"
+            threshold.fill("17")
+            settings.get_by_label("Автопереключение профилей").check()
+            settings.get_by_role("button", name="Сохранить настройки профилей").click()
+            page.wait_for_function("!document.querySelector('.profile-panel').disabled")
+            assert profiles["enabled"] and profiles["threshold"] == 17
+            settings.get_by_role("button", name="Выбрать Two").click()
+            settings.get_by_role("button", name="Выбрать One").wait_for()
+            assert profiles["active"] == "b"*64
+            page.set_viewport_size({"width": 390, "height": 760})
+            assert settings.locator(".profile-panel").evaluate("e => e.scrollWidth <= e.clientWidth")
+            print("account profiles settings, threshold and selection OK")
+            return 0
         if os.environ.get("CODEX_WEB_AUTO_ONLY") == "1":
             page.set_viewport_size({"width":1440,"height":900})
             page.set_default_timeout(6000)
