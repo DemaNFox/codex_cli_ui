@@ -135,7 +135,20 @@ export function TaskPanel({
   return (
     <>
       <button type="button" className="ghost" aria-expanded={open} onClick={() => toggle(!open)}>
-        ◎ Цель и передача{pc ? ' · ПК' : goal ? ' · ' + names[goal.status] : ''}
+        <svg
+          aria-hidden="true"
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+        >
+          <circle cx="12" cy="12" r="9" />
+          <circle cx="12" cy="12" r="5" />
+          <path d="M12 12 22 2" />
+        </svg>
+        Цель и передача{pc ? ' · ПК' : goal ? ' · ' + names[goal.status] : ''}
       </button>
       {open && (
         <div className="chat-schedule-details task-panel">

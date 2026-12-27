@@ -63,6 +63,7 @@ import type {
   TurnNavigationEntry,
 } from './api.js';
 import { useThreadEvents } from './useThreadEvents.js';
+import { SideChat } from './SideChat.js';
 import { VoiceInputButton } from './VoiceInputButton.js';
 
 const NextWorkspace = lazy(() =>
@@ -298,6 +299,7 @@ function positionAtLatestImmediately(scroll: HTMLDivElement): void {
 }
 
 const SLASH_COMMANDS = [
+  { command: '/side', label: 'Открыть боковой чат' },
   { command: '/status', label: 'Статус, лимиты и использование' },
   { command: '/skills', label: 'Доступные скиллы и instruction sources' },
 ] as const;
@@ -4027,6 +4029,14 @@ function Workspace({
     .find((event) => event.payload.queueChanged === true)?.id;
   const runtimeSnapshotCursorRef = useRef(0);
 
+  const [sideParent, setSideParent] = useState<string | null>(null);
+  const sideOpen = !!threadId && threadId === sideParent && !showDiagnostics && !archiveView;
+  const showSide = () => {
+    if (threadId && !archiveView) {
+      setShowDiagnostics(false);
+      setSideParent(threadId);
+    }
+  };
   const selectedThread = threads.find((item) => item.id === threadId) ?? null;
   const selectedThreadRef = useRef<Thread | null>(selectedThread);
   selectedThreadRef.current = selectedThread;
@@ -4940,14 +4950,20 @@ function Workspace({
     };
     const cachedNavigation = readNavigationCache(session.username);
     if (cachedNavigation) showNavigation(cachedNavigation);
-    void api.navigation()
+    void api
+      .navigation()
       .then((navigation) => {
         if (cancelled || navigationEpoch !== navigationEpochRef.current) return;
         showNavigation(navigation);
         writeNavigationCache(session.username, navigation);
-      }).catch((cause:unknown)=>{if(!cancelled&&navigationEpoch===navigationEpochRef.current)setError(errorMessage(cause))});
-    void preferencesRequest.then(preferences=>{
-        if(cancelled||navigationEpoch!==navigationEpochRef.current)return;
+      })
+      .catch((cause: unknown) => {
+        if (!cancelled && navigationEpoch === navigationEpochRef.current)
+          setError(errorMessage(cause));
+      });
+    void preferencesRequest
+      .then((preferences) => {
+        if (cancelled || navigationEpoch !== navigationEpochRef.current) return;
         setModel(preferences.model ?? '');
         setEffort(preferences.reasoningEffort ?? '');
         setPermission(preferences.permissionPreset);
@@ -5188,8 +5204,14 @@ function Workspace({
         (cause: unknown) => ({ value: null, error: cause }),
       );
       // The first usable source paints immediately. A late preview cannot replace verified history.
-      const cacheRead=readThreadHistoryCache(session.username,requestedThreadId).catch(()=>null);
-      const cached=await Promise.race([cacheRead,snapshotRequest.then(()=>null),historyRequest.then(()=>null)]);
+      const cacheRead = readThreadHistoryCache(session.username, requestedThreadId).catch(
+        () => null,
+      );
+      const cached = await Promise.race([
+        cacheRead,
+        snapshotRequest.then(() => null),
+        historyRequest.then(() => null),
+      ]);
       let hasUsableSnapshot = Boolean(cached?.events.length);
       if (cancelled) return;
       historyCacheReadyThreadRef.current = requestedThreadId;
@@ -5199,8 +5221,11 @@ function Workspace({
         setThreadHistoryTruncated(cached.hasMore);
         setThreadLoadState('ready');
       }
-      const first=await Promise.race([snapshotRequest.then(()=>'preview'),historyRequest.then(()=>'detail')]);
-      const ordered=first==='detail' && (await historyRequest).value ? [historyRequest] : [snapshotRequest,historyRequest];
+      const first = await Promise.race([
+        snapshotRequest.then(() => 'preview'),
+        historyRequest.then(() => 'detail'),
+      ]);
+      const ordered = first === 'detail' ? [historyRequest] : [snapshotRequest, historyRequest];
       for (const pendingRequest of ordered) {
         try {
           const result = await pendingRequest;
@@ -5775,6 +5800,11 @@ function Workspace({
 
   async function send() {
     const text = composer.trim();
+    if (text === '/side') {
+      showSide();
+      setComposer('');
+      return;
+    }
     if (text === '/status') {
       openStatus();
       setComposer('');
@@ -6361,7 +6391,9 @@ function Workspace({
   }
 
   return (
-    <main className={`workspace ${showDiagnostics ? 'with-diagnostics' : ''}`}>
+    <main
+      className={`workspace ${sideOpen ? 'with-side' : ''} ${showDiagnostics ? 'with-diagnostics' : ''}`}
+    >
       <NavigationSidebar
         projects={projects}
         threads={threads}
@@ -6472,6 +6504,27 @@ function Workspace({
             </span>
           </div>
           <div className="toolbar-actions">
+            <button
+              type="button"
+              className="icon-button side-toggle"
+              aria-label="Боковой чат"
+              title="Боковой чат  /side"
+              aria-expanded={sideOpen}
+              disabled={!selectedThread || archiveView}
+              onClick={() => (sideOpen ? setSideParent(null) : showSide())}
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+              >
+                <rect x="3" y="4" width="18" height="16" rx="3" />
+                <path d="M14 4v16" />
+              </svg>
+            </button>
             <button
               ref={continuationButtonRef}
               className="ghost continue-thread-button"
@@ -6786,7 +6839,12 @@ function Workspace({
                     role="option"
                     aria-selected={composer === command}
                     key={command}
-                    onClick={() => setComposer(command)}
+                    onClick={() => {
+                      if (command === '/side') {
+                        showSide();
+                        setComposer('');
+                      } else setComposer(command);
+                    }}
                   >
                     <strong>{command}</strong>
                     <span>{label}</span>
@@ -6820,107 +6878,6 @@ function Workspace({
                 ))}
             </div>
           )}
-          <button
-            className="mobile-runtime-toggle"
-            type="button"
-            aria-expanded={mobileRuntimeOpen}
-            aria-controls="runtime-selectors"
-            onClick={() => setMobileRuntimeOpen((current) => !current)}
-          >
-            <span>Параметры</span>
-            <small>
-              {modelOption?.displayName || model || 'Модель'} ·{' '}
-              {permission === 'full-access'
-                ? 'Полный доступ'
-                : permission === 'read-only'
-                  ? 'Чтение'
-                  : 'Рабочая папка'}
-            </small>
-            <i aria-hidden="true">{mobileRuntimeOpen ? '⌃' : '⌄'}</i>
-          </button>
-          <div
-            id="runtime-selectors"
-            className={`runtime-selectors ${mobileRuntimeOpen ? 'mobile-expanded' : ''}`}
-          >
-            <label>
-              Модель
-              <select
-                aria-label="Модель"
-                value={model}
-                onChange={(event) => {
-                  const next = models.find((item) => item.id === event.target.value);
-                  rememberRuntimePreferences({
-                    model: event.target.value,
-                    reasoningEffort: next?.defaultReasoningEffort ?? null,
-                  });
-                }}
-              >
-                {model && !models.some((item) => item.id === model) ? (
-                  <option value={model}>{model}</option>
-                ) : null}
-                {models.map((item) => (
-                  <option value={item.id} key={item.id}>
-                    {item.displayName}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Reasoning
-              <select
-                aria-label="Уровень reasoning"
-                value={effort}
-                onChange={(event) =>
-                  rememberRuntimePreferences({ reasoningEffort: event.target.value || null })
-                }
-              >
-                <option value="">По умолчанию</option>
-                {effort &&
-                !modelOption?.supportedReasoningEfforts.some(
-                  (item) => item.reasoningEffort === effort,
-                ) ? (
-                  <option value={effort}>{effort}</option>
-                ) : null}
-                {modelOption?.supportedReasoningEfforts.map((item) => (
-                  <option value={item.reasoningEffort} key={item.reasoningEffort}>
-                    {item.reasoningEffort}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Доступ
-              <select
-                aria-label="Уровень доступа"
-                value={permission}
-                onChange={(event) =>
-                  rememberRuntimePreferences({
-                    permissionPreset: event.target.value as PermissionPreset,
-                  })
-                }
-              >
-                <option value="read-only">Только чтение</option>
-                <option value="workspace-write">Рабочая папка</option>
-                <option value="full-access">Полный</option>
-              </select>
-            </label>
-            <label>
-              Подтверждения
-              <select
-                aria-label="Политика подтверждений"
-                value={approvalPolicy}
-                onChange={(event) =>
-                  rememberRuntimePreferences({
-                    approvalPolicy: event.target.value as ApprovalPolicy,
-                  })
-                }
-              >
-                <option value="untrusted">Для недоверенных</option>
-                <option value="on-request">По запросу</option>
-                <option value="never">Никогда</option>
-              </select>
-            </label>
-          </div>
           {activeRootTurn && (
             <p className="runtime-application-note">
               Активная задача продолжает работать на модели, с которой была запущена. Выбор
@@ -7059,6 +7016,107 @@ function Workspace({
               >
                 ＋
               </button>
+              <button
+                className="mobile-runtime-toggle"
+                type="button"
+                aria-expanded={mobileRuntimeOpen}
+                aria-controls="runtime-selectors"
+                onClick={() => setMobileRuntimeOpen((current) => !current)}
+              >
+                <span>Параметры</span>
+                <small>
+                  {modelOption?.displayName || model || 'Модель'} ·{' '}
+                  {permission === 'full-access'
+                    ? 'Полный доступ'
+                    : permission === 'read-only'
+                      ? 'Чтение'
+                      : 'Рабочая папка'}
+                </small>
+                <i aria-hidden="true">{mobileRuntimeOpen ? '⌃' : '⌄'}</i>
+              </button>
+              <div
+                id="runtime-selectors"
+                className={`runtime-selectors ${mobileRuntimeOpen ? 'mobile-expanded' : ''}`}
+              >
+                <label title="Модель">
+                  <span>Модель</span>
+                  <select
+                    aria-label="Модель"
+                    value={model}
+                    onChange={(event) => {
+                      const next = models.find((item) => item.id === event.target.value);
+                      rememberRuntimePreferences({
+                        model: event.target.value,
+                        reasoningEffort: next?.defaultReasoningEffort ?? null,
+                      });
+                    }}
+                  >
+                    {model && !models.some((item) => item.id === model) ? (
+                      <option value={model}>{model}</option>
+                    ) : null}
+                    {models.map((item) => (
+                      <option value={item.id} key={item.id}>
+                        {item.displayName}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label title="Глубина рассуждения">
+                  <span>Рассуждение</span>
+                  <select
+                    aria-label="Уровень reasoning"
+                    value={effort}
+                    onChange={(event) =>
+                      rememberRuntimePreferences({ reasoningEffort: event.target.value || null })
+                    }
+                  >
+                    <option value="">По умолчанию</option>
+                    {effort &&
+                    !modelOption?.supportedReasoningEfforts.some(
+                      (item) => item.reasoningEffort === effort,
+                    ) ? (
+                      <option value={effort}>{effort}</option>
+                    ) : null}
+                    {modelOption?.supportedReasoningEfforts.map((item) => (
+                      <option value={item.reasoningEffort} key={item.reasoningEffort}>
+                        {item.reasoningEffort}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label title="Доступ">
+                  <span>Доступ</span>
+                  <select
+                    aria-label="Уровень доступа"
+                    value={permission}
+                    onChange={(event) =>
+                      rememberRuntimePreferences({
+                        permissionPreset: event.target.value as PermissionPreset,
+                      })
+                    }
+                  >
+                    <option value="read-only">Только чтение</option>
+                    <option value="workspace-write">Рабочая папка</option>
+                    <option value="full-access">Полный доступ</option>
+                  </select>
+                </label>
+                <label title="Подтверждения">
+                  <span>Подтверждения</span>
+                  <select
+                    aria-label="Политика подтверждений"
+                    value={approvalPolicy}
+                    onChange={(event) =>
+                      rememberRuntimePreferences({
+                        approvalPolicy: event.target.value as ApprovalPolicy,
+                      })
+                    }
+                  >
+                    <option value="untrusted">Для недоверенных</option>
+                    <option value="on-request">По запросу</option>
+                    <option value="never">Никогда</option>
+                  </select>
+                </label>
+              </div>
               <VoiceInputButton
                 available={capability?.transcription?.available ?? false}
                 csrfToken={session.csrfToken}
@@ -7097,6 +7155,28 @@ function Workspace({
           </p>
         </div>
       </section>
+      {sideOpen && selectedThread && (
+        <SideChat
+          key={selectedThread.id}
+          parent={selectedThread}
+          csrf={session.csrfToken}
+          close={() => {
+            setSideParent(null);
+            document.querySelector<HTMLButtonElement>('.side-toggle')?.focus();
+          }}
+          created={(t) => {
+            invalidateNavigationRequests();
+            setThreads((old) => [t, ...old.filter((x) => x.id !== t.id)]);
+            setRecentThreads((old) => [t, ...old.filter((x) => x.id !== t.id)]);
+          }}
+          open={(t) => {
+            invalidateNavigationRequests();
+            setSideParent(null);
+            setThreads((old) => [t, ...old.filter((x) => x.id !== t.id)]);
+            setThreadId(t.id);
+          }}
+        />
+      )}
       {showDiagnostics && (
         <Diagnostics
           capability={capability}

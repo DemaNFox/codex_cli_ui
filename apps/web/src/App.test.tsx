@@ -1187,17 +1187,35 @@ describe('App', () => {
     cacheRead.mockRestore();
   });
 
-  it('shows the authoritative reply while local storage and preview are stalled',async()=>{
-    const cache=vi.spyOn(threadHistoryCache,'readThreadHistoryCache').mockImplementation(()=>new Promise(()=>{}));
-    try{
-      installAuthenticatedApi(url=>{
-        if(url==='/api/threads/thread-1/snapshot')return new Promise<Response>(()=>{});
-        if(url==='/api/threads/thread-1')return jsonResponse({data:thread,events:[{id:93,threadId:thread.id,turnId:'fast',kind:'agent-message',phase:'completed',payload:{text:'Быстрая история',messagePhase:'final_answer'},createdAt:'2026-10-12T08:00:00.000Z'}]});
+  it('shows the authoritative reply while local storage and preview are stalled', async () => {
+    const cache = vi
+      .spyOn(threadHistoryCache, 'readThreadHistoryCache')
+      .mockImplementation(() => new Promise(() => {}));
+    try {
+      installAuthenticatedApi((url) => {
+        if (url === '/api/threads/thread-1/snapshot') return new Promise<Response>(() => {});
+        if (url === '/api/threads/thread-1')
+          return jsonResponse({
+            data: thread,
+            events: [
+              {
+                id: 93,
+                threadId: thread.id,
+                turnId: 'fast',
+                kind: 'agent-message',
+                phase: 'completed',
+                payload: { text: 'Быстрая история', messagePhase: 'final_answer' },
+                createdAt: '2026-10-12T08:00:00.000Z',
+              },
+            ],
+          });
         return undefined;
       });
       render(<App />);
       expect(await screen.findByText('Быстрая история')).not.toBeNull();
-    }finally{cache.mockRestore()}
+    } finally {
+      cache.mockRestore();
+    }
   });
   it('shows saved chat navigation and recent messages while native requests are pending', async () => {
     const recentMessage = {

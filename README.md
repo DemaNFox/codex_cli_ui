@@ -73,6 +73,15 @@ server-side SQLite navigation snapshot. Selecting a chat first shows recent save
 the slower native Codex reconciliation follows in the background with an explicit checking label. Older messages
 continue loading upward in pages.
 
+### Side discussions
+
+Open **Боковой чат** or type `/side` in a registered chat. The first question forks its current
+Codex context. Earlier messages provide context only. The side panel submits questions with a
+read-only sandbox and on-request approvals. It leaves the original task and draft alone.
+Reopen a discussion from the dropdown or choose **Новое обсуждение** to fork fresh context.
+Open the branch separately for the full history and pending requests. Closing the panel does
+not interrupt work. The branch shares the project's existing account access.
+
 ### Goals and PC handoff
 
 In a registered chat open **Цель и передача**. Create a native goal with completion criteria and an optional

@@ -518,8 +518,16 @@ export const api = {
       `/api/threads/${encodeURIComponent(threadId)}/attachments/${encodeURIComponent(attachmentId)}`,
       { method: 'DELETE', csrfToken },
     ),
-  sides:async(id:string)=>(await request<{data:Thread[]}>(`/api/threads/${encodeURIComponent(id)}/side`)).data,
-  side:async(csrfToken:string,id:string,key:string)=>(await request<{data:Thread}>(`/api/threads/${encodeURIComponent(id)}/side`,{method:'POST',csrfToken,body:{key}})).data,
+  sides: async (id: string) =>
+    (await request<{ data: Thread[] }>(`/api/threads/${encodeURIComponent(id)}/side`)).data,
+  side: async (csrfToken: string, id: string, key: string) =>
+    (
+      await request<{ data: Thread }>(`/api/threads/${encodeURIComponent(id)}/side`, {
+        method: 'POST',
+        csrfToken,
+        body: { key },
+      })
+    ).data,
   startThread: (
     csrfToken: string,
     input: {

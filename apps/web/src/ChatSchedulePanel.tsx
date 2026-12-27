@@ -113,9 +113,21 @@ export function ChatSchedulePanel(props: {
         prepare={props.prepare}
       />
       <button type="button" className="ghost" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <svg
+          aria-hidden="true"
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+        >
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 6v6l4 2" />
+        </svg>
         {schedule
-          ? `⏱ Проверка каждые ${schedule.intervalSeconds / 60} мин · ${schedule.state === 'active' ? 'активна' : schedule.state === 'paused' ? 'пауза' : 'остановлена'}`
-          : '⏱ Периодическая задача'}
+          ? `Проверка каждые ${schedule.intervalSeconds / 60} мин · ${schedule.state === 'active' ? 'активна' : schedule.state === 'paused' ? 'пауза' : 'остановлена'}`
+          : 'Периодическая задача'}
       </button>
       {schedule && !open && (
         <small>

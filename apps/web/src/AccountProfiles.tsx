@@ -20,6 +20,7 @@ export function AccountProfiles({
     void api
       .profiles()
       .then((s) => {
+        if (live && s && !s.supported) setSnapshot(s);
         if (live && s?.supported) {
           setSnapshot(s);
           setEnabled(s.enabled);
@@ -69,7 +70,12 @@ export function AccountProfiles({
       setBusy(false);
     }
   };
-  if (!snapshot?.supported) return error ? <p role="alert">{error}</p> : null;
+  if (!snapshot?.supported)
+    return error ? (
+      <p role="alert">{error}</p>
+    ) : (
+      <p>{snapshot ? 'Переключение профилей недоступно на этом сервере.' : 'Загрузка профилей…'}</p>
+    );
   const source = snapshot.active;
   const saved = snapshot.profiles.some((p) => p.id === source);
   return (
@@ -79,7 +85,11 @@ export function AccountProfiles({
         Все сохранённые профили получат доступ к общим чатам и памяти проектов. Добавляйте только
         свои аккаунты.
       </p>
-      <p>Сохраните текущий профиль, затем нажмите «Сменить аккаунт» выше и сохраните следующий.</p>
+      <p>
+        {saved
+          ? 'Для добавления профиля нажмите «Сменить аккаунт» и сохраните новый вход.'
+          : 'Чтобы вернуться к текущему аккаунту, сохраните его перед сменой. Вход по подписке сам по себе не сохраняет предыдущий профиль.'}
+      </p>
       {snapshot.profiles.map((p) => (
         <div className="profile-row" key={p.id}>
           <strong>{p.name}</strong>
