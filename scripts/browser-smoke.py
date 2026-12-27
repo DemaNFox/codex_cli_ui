@@ -1508,7 +1508,7 @@ def main() -> int:
             threshold.fill("17")
             settings.get_by_label("Автопереключение профилей").check()
             settings.get_by_role("button", name="Сохранить настройки профилей").click()
-            page.wait_for_function("!document.querySelector('.profile-panel').disabled")
+            settings.locator(".profile-panel:enabled").wait_for()
             assert profiles["enabled"] and profiles["threshold"] == 17
             settings.get_by_role("button", name="Выбрать Two").click()
             settings.get_by_role("button", name="Выбрать One").wait_for()
