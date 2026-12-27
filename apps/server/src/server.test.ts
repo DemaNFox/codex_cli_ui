@@ -3601,7 +3601,7 @@ describe('Codex routes', () => {
       url: '/api/system/capabilities',
       headers: session.headers,
     });
-    expect(status.json().profileName).toBe('A');
+    expect(status.json()).toMatchObject({ profileName: 'A' });
     expect(status.body).not.toContain('private-account-id');
     expect(
       (await send({ action: 'configure', enabled: true, threshold: 17 })).json(),
