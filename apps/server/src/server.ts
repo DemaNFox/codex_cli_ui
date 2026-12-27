@@ -3889,11 +3889,33 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
         revision: z.coerce.number().int().nonnegative().safe().optional(),
       })
       .parse(request.query);
-    if (after !== undefined && !repository.isThreadHistoryHydrated(id))
-      await hydrateThreadHistory(thread);
-    const goal = await readGoal(appServer, id);
+    const unknown = repository.hasUnknownQueuedTurn(id);
+    if (after !== undefined) {
+      if (unknown) throw new HttpError(409, 'TASK_CHECK_REQUIRED');
+      if (
+        tasks.lock(project.id)?.threadId !== id ||
+        tasks.snapshot(id).owner !== 'pc' ||
+        tasks.snapshot(id).revision !== revision
+      )
+        throw new HttpError(409, 'TASK_REVISION_CHANGED');
+      if (!repository.isThreadHistoryHydrated(id)) await hydrateThreadHistory(thread);
+    }
+    const goal = unknown ? undefined : await readGoal(appServer, id);
     const journal = tasks.snapshot(id);
-    const data = { ...journal, goal, threadId: id, project: project.name, projectId: project.id };
+    const data = {
+      ...journal,
+      goal,
+      threadId: id,
+      project: project.name,
+      projectId: project.id,
+      block: unknown
+        ? 'IDEMPOTENCY_OUTCOME_UNKNOWN'
+        : projectHasActiveWork(project.id)
+          ? 'PROJECT_NOT_IDLE'
+          : goal?.status === 'active'
+            ? 'PAUSE_GOAL_FIRST'
+            : null,
+    };
     if (after === undefined) return { data };
     const lock = tasks.lock(project.id);
     if (

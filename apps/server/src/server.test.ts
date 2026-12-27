@@ -1465,6 +1465,16 @@ describe('Codex routes', () => {
     const post = (payload: Record<string, unknown>) =>
       app.inject({ method: 'POST', url, headers, payload });
     const check = { action: 'checkout', revision: 0, note: 'pc', idempotencyKey: randomUUID() };
+    repository.database.exec(
+      "INSERT INTO queued_turns(thread_id,idempotency_key,request_hash,request_json,claim_token,status,error_code,created_at,updated_at) VALUES('" +
+        id +
+        "','key','test','{}','test','unknown','IDEMPOTENCY_OUTCOME_UNKNOWN','now','now')",
+    );
+    expect((await app.inject({ url, headers })).json()).toMatchObject({
+      data: { block: 'IDEMPOTENCY_OUTCOME_UNKNOWN' },
+    });
+    expect((await post(check)).statusCode).toBe(409);
+    repository.database.exec("DELETE FROM queued_turns WHERE claim_token='test'");
     const first = await post(check);
     expect(first.statusCode, first.body).toBe(200);
     const revision = first.json<{ data: { revision: number } }>().data.revision;

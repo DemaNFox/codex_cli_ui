@@ -9,9 +9,9 @@ import urllib.request
 import urllib.error
 from pathlib import Path
 from keyring.backends.Windows import WinVaultKeyring
-import os, subprocess, json, shutil
+import os, subprocess, json
 def history(thread):
-    p=subprocess.Popen([shutil.which('codex.cmd'),'app-server'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+    p=subprocess.Popen([str(Path(os.environ['APPDATA']) / 'npm/codex.cmd'),'app-server'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
     import threading
     timer=threading.Timer(45,p.kill)
     timer.start()
@@ -163,6 +163,8 @@ def transfer(db, local, args):
             if previous:
                 raise ValueError('Use linked Desktop chat '+previous[0])
             snap = api(path)
+            if snap.get('block'):
+                raise ValueError(snap['block'])
             cursor = history(local)[-1]['id']
             if snap['owner']=='pc':
                 if not row or row[1]!=snap['revision']:
