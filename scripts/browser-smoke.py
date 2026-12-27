@@ -129,7 +129,10 @@ def main() -> int:
         ):
             continuation_source_mutations.append(f"{request.method} {path}")
 
-        if path == "/api/threads/t1/task":
+        if path in ("/api/threads/t1/schedule", "/api/threads/t2/schedule") and request.method == "GET":
+            payload(route, 200, {"data": {"schedule": None, "runs": [],
+                                          "runtimeAvailable": True, "runtimeError": None}})
+        elif path == "/api/threads/t1/task":
             if request.method == "POST":
                 data = request.post_data_json
                 assert data["revision"] == task["revision"]
