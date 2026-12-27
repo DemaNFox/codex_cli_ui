@@ -58,6 +58,7 @@ for unit in \
   codex-web-ui-codex-update-broker.socket \
   codex-web-ui-codex-update-broker@.service \
   codex-web-ui-codex-update.service \
+  codex-web-ui-codex-discovery.service \
   codex-web-ui-workload.slice; do
   cp -a "infra/systemd/$unit" "$output/infra/systemd/$unit"
 done

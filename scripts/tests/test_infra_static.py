@@ -11,6 +11,15 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class InfraStaticTest(unittest.TestCase):
+    def test_package_rollback_register_matches_installed_units(self):
+        source = (ROOT / "scripts/install-package.sh").read_text(encoding="utf-8")
+        keys = source.split("resource_rollback_keys=(",1)[1].split(")",1)[0].split()
+        paths = source.split("resource_rollback_paths=(",1)[1].split(")",1)[0].split()
+        self.assertEqual(len(set(keys)), len(paths))
+        unit = "codex-web-ui-codex-discovery.service"
+        self.assertEqual(paths[keys.index("update-discovery-unit")], "/etc/systemd/system/"+unit)
+        self.assertIn(unit, (ROOT / "scripts/prepare-release.sh").read_text())
+
     def test_ubuntu_installers_do_not_gate_on_release_number(self) -> None:
         for script in ("scripts/bootstrap-ubuntu.sh", "scripts/install-package.sh"):
             source = (ROOT / script).read_text(encoding="utf-8")

@@ -536,6 +536,7 @@ resource_rollback_keys=(
   update-broker-socket-unit
   update-broker-service-unit
   update-worker-unit
+  update-discovery-unit
   update-broker-helper
   update-worker-helper
   update-stage-helper
