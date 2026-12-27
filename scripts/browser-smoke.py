@@ -132,6 +132,18 @@ def main() -> int:
         if path in ("/api/threads/t1/schedule", "/api/threads/t2/schedule") and request.method == "GET":
             payload(route, 200, {"data": {"schedule": None, "runs": [],
                                           "runtimeAvailable": True, "runtimeError": None}})
+        elif path == "/api/threads/t1/side" or path.startswith("/api/threads/aside"):
+            child = {"id":"aside","projectId":"p1","name":"Отдельная ветка","updatedAt":"2026-09-27T12:00:00.000Z","status":"idle","archived":False}
+            if path.endswith("/side"):
+                payload(route,200,{"data": [] if request.method=="GET" else child})
+            elif path.endswith("/turns"):
+                assert request.post_data_json["permissionPreset"] == "read-only"
+                assert request.post_data_json["approvalPolicy"] == "on-request"
+                payload(route,200,{"data":{"status":"started"}})
+            elif path.endswith("/events"):
+                route.fulfill(status=200,content_type="text/event-stream",body=": ok\n\n")
+            else:
+                payload(route,200,{"data":child,"events":[],"eventCursor":0})
         elif path == "/api/threads/t1/task":
             if request.method == "POST":
                 data = request.post_data_json
@@ -1498,6 +1510,49 @@ def main() -> int:
         page.get_by_role("heading", name="Фоновая задача").wait_for()
         page.goto(f"{BASE_URL}/?threadId=t1", wait_until="domcontentloaded")
         page.get_by_role("heading", name="Переносимый чат").wait_for()
+        if os.environ.get("CODEX_WEB_SIDE_ONLY") == "1":
+            page.set_default_timeout(4000)
+            def size(width):
+                page.set_viewport_size({"width":width,"height":790})
+            size(1440)
+            main = page.locator(".composer textarea")
+            main.fill("Черновик основного чата")
+            page.locator(".side-toggle").click()
+            box = page.get_by_label("Вопрос в боковом чате")
+            box.fill("Отдельный вопрос")
+            page.screenshot(path="wide.png")
+            with page.expect_request("**/threads/aside/turns"):
+                box.press("Enter")
+            page.get_by_label("Боковые обсуждения").wait_for()
+            page.get_by_label("Закрыть боковой чат").click()
+            assert main.input_value()=="Черновик основного чата"
+            main.fill("/side")
+            main.press("Enter")
+            box.wait_for()
+            size(390)
+            page.screenshot(path="side.png")
+            box.press("Escape")
+            page.locator(".mobile-runtime-toggle").click()
+            page.screenshot(path="phone.png")
+            size(1440)
+            page.get_by_text("Цель и передача", exact=False).first.click()
+            page.get_by_label("Цель и условия завершения").wait_for()
+            page.screenshot(path="goal.png")
+            page.locator(".chat-schedule > button").first.click()
+            page.locator(".chat-schedule > button").last.click()
+            page.screenshot(path="schedule.png")
+            for width in (320,390,540,768,821,1024,1280):
+                size(width)
+                for selector in (".chat-toolbar",".composer-controls",".chat-schedule"):
+                    assert page.locator(selector).evaluate("e=>e.scrollWidth<=e.clientWidth+1"), (width,selector)
+            size(1440)
+            page.get_by_role("button", name="Открыть настройки профиля owner").click()
+            page.locator(".profile-panel").wait_for()
+            page.screenshot(path="settings.png")
+            size(360)
+            page.screenshot(path="prefs.png")
+            print("side chat and composer OK")
+            return 0
         if os.environ.get("CODEX_WEB_PROFILES_ONLY") == "1":
             page.set_viewport_size({"width": 1440, "height": 900})
             page.set_default_timeout(8000)
