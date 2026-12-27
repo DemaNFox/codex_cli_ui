@@ -111,6 +111,8 @@ class CodexRuntimeUpdateTest(unittest.TestCase):
 
     def test_worker_executes_candidate_unprivileged_and_keeps_full_package_path(self) -> None:
         worker = (ROOT / "scripts/codex-update-worker.sh").read_text(encoding="utf-8")
+        self.assertIn('api_gid=$(id -g "$api_user")', worker)
+        self.assertNotIn('$api_user:$api_user', worker)
         self.assertIn('update_kind == full-package', worker)
         self.assertIn('runuser -u "$api_user"', worker)
         self.assertIn("app-server generate-json-schema", worker)

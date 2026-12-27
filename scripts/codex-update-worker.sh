@@ -131,8 +131,11 @@ apply_runtime() {
   }
   bin="$runtime_stage/lib/node_modules/@openai/codex/bin/codex.js"
   [[ -f $bin && ! -L $bin && $(stat -c '%u' "$bin") == 0 ]] || return 1
-  chown "$api_user:$api_user" "$runtime_schemas"; chmod 0700 "$runtime_schemas"
-  install -d -m 0700 -o "$api_user" -g "$api_user" "$runtime_schemas/home" "$runtime_schemas/codex-home" "$runtime_schemas/out"
+  local api_gid
+  api_gid=$(id -g "$api_user")
+  [[ $api_gid =~ ^[0-9]+$ ]] || return 1
+  chown "$api_user:$api_gid" "$runtime_schemas"; chmod 0700 "$runtime_schemas"
+  install -d -m 0700 -o "$api_user" -g "$api_gid" "$runtime_schemas/home" "$runtime_schemas/codex-home" "$runtime_schemas/out"
   [[ $(runuser -u "$api_user" -- env HOME="$runtime_schemas/home" CODEX_HOME="$runtime_schemas/codex-home" "$bin" --version) == "codex-cli $target_version" ]] || return 1
   runuser -u "$api_user" -- env HOME="$runtime_schemas/home" CODEX_HOME="$runtime_schemas/codex-home" "$bin" app-server generate-json-schema --out "$runtime_schemas/out" >/dev/null
   baseline_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["codexCliVersion"])' "$package_root/protocol/manifest.json")

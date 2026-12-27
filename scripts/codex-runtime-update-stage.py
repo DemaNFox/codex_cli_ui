@@ -214,6 +214,11 @@ def stage(package_root: Path, output: Path, machine: str | None = None, *, lates
         bin_dir = output / "bin"
         bin_dir.mkdir(parents=True)
         (bin_dir / "codex").symlink_to("../lib/node_modules/@openai/codex/bin/codex.js")
+        # The systemd worker uses umask 0077. Implicit npm parent directories
+        # must be traversable by the unprivileged schema validator and runner.
+        for directory in output.rglob("*"):
+            if not directory.is_symlink() and directory.is_dir():
+                directory.chmod(0o755)
         output.chmod(0o755)
     except Exception:
         shutil.rmtree(output, ignore_errors=True)
