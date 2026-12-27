@@ -73,6 +73,12 @@ server-side SQLite navigation snapshot. Selecting a chat first shows recent save
 the slower native Codex reconciliation follows in the background with an explicit checking label. Older messages
 continue loading upward in pages.
 
+After a verified host move, register the canonical directory in the project registry. Only an
+operator-verified entry in `relocated_thread_history` can match an old directory for that exact
+thread and project during history reads. Both paths must still resolve to the same permitted
+directory. Execution and permission checks continue to require the current path. Unavailable
+projects are excluded from skill discovery and reported in status without blocking account data.
+
 ### Side discussions
 
 Open **Боковой чат** or type `/side` in a registered chat. The first question forks its current

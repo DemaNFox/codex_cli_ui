@@ -557,6 +557,14 @@ export class SqliteRepository {
         warning TEXT
       );
 
+      -- Operator-verified moves only. This is never a source of execution paths.
+      CREATE TABLE IF NOT EXISTS relocated_thread_history (
+        thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        previous_cwd TEXT NOT NULL,
+        canonical_cwd TEXT NOT NULL,
+        CHECK(previous_cwd <> canonical_cwd)
+      );
       CREATE TABLE IF NOT EXISTS subagents (
         id TEXT PRIMARY KEY,
         root_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,

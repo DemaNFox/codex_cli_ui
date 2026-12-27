@@ -3600,3 +3600,121 @@ button:disabled {
     clip-path: inset(100%);
   }
 }
+
+.settings-content {
+  overflow-wrap: anywhere;
+  scrollbar-gutter: stable;
+}
+.settings-content input:is([type='checkbox'], [type='radio']) {
+  min-height: 0;
+  height: 1rem;
+  width: 1rem;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.settings-content label:has(> input:is([type='checkbox'], [type='radio'])) {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  line-height: 1.45;
+  min-height: 2rem;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+.settings-content :is(input, select, button, fieldset) {
+  min-width: 0;
+  max-width: 100%;
+}
+.settings-content :is(button, label) {
+  overflow-wrap: anywhere;
+}
+.client-key-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 12rem;
+  align-items: center;
+  gap: 1rem 1.25rem;
+  margin: 1.25rem 0;
+  padding: 1rem;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 0.85rem;
+}
+.client-key-form label,
+.profile-row label {
+  display: grid;
+  gap: 0.45rem;
+  min-width: 0;
+  font-size: 0.875rem;
+}
+.client-key-form input:not([type='checkbox']) {
+  width: 100%;
+}
+.client-key-form button {
+  justify-self: end;
+}
+.resource-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.resource-actions button {
+  flex: 0 1 auto;
+  min-height: 2.4rem;
+  padding: 0.55rem 1rem;
+}
+.resource-fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.resource-fields input {
+  width: 100%;
+}
+.profile-panel .profile-row label {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+.settings-content .profile-row button {
+  white-space: normal;
+}
+.settings-content p {
+  line-height: 1.5;
+}
+@media (max-width: 900px) {
+  .client-key-form,
+  .resource-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .client-key-form button {
+    justify-self: stretch;
+  }
+  .settings-content {
+    scrollbar-gutter: auto;
+  }
+  .resource-actions button {
+    flex: 1 0 auto;
+  }
+  .profile-row > input,
+  .profile-row > button[type='submit'] {
+    width: 100%;
+  }
+}
+
+.resource-heading .text-button {
+  flex: none;
+  white-space: nowrap;
+  min-height: 2rem;
+}
+@media (max-width: 500px) {
+  .resource-heading {
+    flex-direction: column;
+    gap: 0.25rem;
+    align-items: flex-start;
+  }
+  .settings-content .resource-actions button {
+    flex: 1 1 7rem;
+    padding-inline: 0.55rem;
+  }
+}

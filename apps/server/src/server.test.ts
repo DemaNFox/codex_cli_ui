@@ -6826,6 +6826,25 @@ describe('Codex routes', () => {
     ).toHaveLength(0);
   });
 
+  it('limits a verified relocation to reads of the registered historical thread', async () => {
+    const { app, appServer, repository, projectPath, root } = await fixture();
+    const { headers } = await login(app);
+    const project = await createProject(app, projectPath, headers);
+    const id = await createThread(app, project.id, headers);
+    const previous = path.join(root, 'previous-location');
+    await symlink(projectPath, previous, process.platform === 'win32' ? 'junction' : 'dir');
+    repository.database
+      .prepare('INSERT INTO relocated_thread_history VALUES(?,?,?,?)')
+      .run(id, project.id, previous, projectPath);
+    appServer.restart();
+    appServer.setThreadCwd(id, previous);
+    const read = () => app.inject({ url: '/api/threads/' + id, headers });
+    expect((await read()).statusCode).toBe(200);
+    appServer.restart();
+    await (await import('node:fs/promises')).unlink(previous);
+    await mkdir(previous);
+    expect((await read()).statusCode).toBe(502);
+  });
   it('rejects a stored project path after a symlink swap before app-server access', async () => {
     const { app, appServer, projectPath, root } = await fixture();
     const session = await login(app);
@@ -6845,6 +6864,12 @@ describe('Codex routes', () => {
       error: { code: 'PROJECT_PATH_NO_LONGER_ALLOWED' },
     });
     expect(appServer.requests.some((item) => item.method === 'thread/list')).toBe(false);
+    const caps = await app.inject({ url: '/api/system/capabilities', headers: session.headers });
+    expect(caps.statusCode).toBe(200);
+    const status = caps.json<{ appServerReady: boolean; warnings: string[] }>();
+    expect(status.appServerReady).toBe(true);
+    expect(status.warnings.join(' ')).toContain('папки проектов');
+    expect(appServer.requests.some((item) => item.method === 'skills/list')).toBe(false);
   });
 
   it('rejects thread/list entries whose cwd does not exactly match the project', async () => {

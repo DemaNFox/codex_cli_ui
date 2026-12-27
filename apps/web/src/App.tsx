@@ -470,6 +470,11 @@ function AttachmentList({
 function errorMessage(error: unknown): string {
   if (
     error instanceof ApiError &&
+    ['PROJECT_PATH_CHANGED', 'PROJECT_PATH_NO_LONGER_ALLOWED'].includes(error.code ?? '')
+  )
+    return 'Папка проекта перемещена или недоступна. Проверьте зарегистрированный путь перед продолжением.';
+  if (
+    error instanceof ApiError &&
     (error.code === 'TURN_CAPACITY_EXHAUSTED' || error.code === 'RESOURCE_CAPACITY_EXHAUSTED')
   ) {
     return 'Сейчас заняты все безопасные слоты задач. Дождитесь завершения или остановите один из чатов с пометкой «В работе» и отправьте снова. Текст сохранён.';
@@ -2777,7 +2782,7 @@ function ResourceSettings({
       {dirty && <p className="resource-unsaved">Изменения ещё не сохранены.</p>}
       <div className="resource-actions">
         <button
-          className="ghost"
+          className="secondary"
           type="button"
           disabled={!dirty || !fieldsValid || busy}
           onClick={() => void onSave(normalizedDraft)}
@@ -2786,6 +2791,7 @@ function ResourceSettings({
         </button>
         <button
           type="button"
+          className="secondary"
           disabled={dirty || snapshot.state === 'applied' || snapshot.state === 'applying' || busy}
           onClick={() => void onApply()}
         >
@@ -3318,7 +3324,9 @@ function SettingsDialog({
                 <dt>План</dt>
                 <dd>{capability?.account?.planType ?? 'нет данных'}</dd>
                 <dt>Авторизация</dt>
-                <dd>{capability?.authenticated ? 'активна' : 'нет'}</dd>
+                <dd>
+                  {!capability ? 'статус не получен' : capability.authenticated ? 'активна' : 'нет'}
+                </dd>
                 <dt>Режим</dt>
                 <dd>
                   {capability?.account?.type === 'chatgpt'
@@ -3330,7 +3338,13 @@ function SettingsDialog({
                 <dt>Codex</dt>
                 <dd>{capability?.codexVersion ?? 'нет данных'}</dd>
                 <dt>App Server</dt>
-                <dd>{capability?.appServerReady ? 'готов' : 'недоступен'}</dd>
+                <dd>
+                  {!capability
+                    ? 'статус не получен'
+                    : capability.appServerReady
+                      ? 'готов'
+                      : 'недоступен'}
+                </dd>
               </dl>
               <button
                 ref={accountSwitchButtonRef}
@@ -3338,7 +3352,11 @@ function SettingsDialog({
                 type="button"
                 onClick={onStartAccountLogin}
               >
-                {capability?.authenticated ? 'Сменить аккаунт' : 'Подключить подписку ChatGPT'}
+                {!capability
+                  ? 'Подключить или сменить аккаунт'
+                  : capability.authenticated
+                    ? 'Сменить аккаунт'
+                    : 'Подключить подписку ChatGPT'}
               </button>
               <AccountProfiles
                 key={capability?.account?.email ?? 'offline'}

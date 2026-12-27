@@ -1553,6 +1553,36 @@ def main() -> int:
             page.screenshot(path="prefs.png")
             print("side chat and composer OK")
             return 0
+        if os.environ.get("CODEX_WEB_SETTINGS_ONLY") == "1":
+            client_tokens[:] = [{"id":"browser-fixture","name":"Desktop Windows handoff 20261227","scopes":["handoff"],"createdAt":"2026-10-01T00:00:00.000Z","expiresAt":"2027-03-27T00:00:00.000Z","revokedAt":None}]
+            page.set_default_timeout(5000)
+            page.set_viewport_size({"width":1024,"height":760})
+            page.get_by_role("button", name="Открыть настройки профиля owner").click()
+            settings = page.get_by_role("dialog", name="Настройки")
+            for i,tab in enumerate(["Аккаунт","Обновления","Ресурсы","Skills и инструкции","Внешние клиенты"]):
+                settings.get_by_role("tab",name=tab).click()
+                if i==0:
+                    settings.get_by_label("Автопереключение профилей").scroll_into_view_if_needed()
+                if i==2:
+                    settings.get_by_label("Настроить вручную").wait_for()
+                if i==4:
+                    settings.get_by_label("Имя устройства").fill("Desktop")
+                for width in (1024, 360, 320, 760, 1440):
+                    page.set_viewport_size({"width":width,"height":760})
+                    if i==0:
+                        settings.get_by_label("Автопереключение профилей").scroll_into_view_if_needed()
+                    if os.environ.get("CODEX_WEB_CAPTURE") and width in (1024,360):
+                        settings.screenshot(path=f"tab{i}-{width}.png")
+                    assert settings.locator(".settings-content").evaluate("el=>el.scrollWidth<=el.clientWidth+1"),(tab,width)
+                    for control in settings.locator('input[type=radio],input[type=checkbox]').all():
+                        assert control.evaluate("e=>e.offsetHeight<=20 && e.closest('label').getBoundingClientRect().height>=e.offsetHeight"), (tab,width)
+                if i==2:
+                    settings.get_by_label("Настроить вручную").click()
+                    settings.get_by_label("Лимит CPU, ядер").wait_for()
+                    page.set_viewport_size({"width":320,"height":760})
+                    assert settings.locator(".settings-content").evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+            print("all settings tabs OK")
+            return 0
         if os.environ.get("CODEX_WEB_PROFILES_ONLY") == "1":
             page.set_viewport_size({"width": 1440, "height": 900})
             page.set_default_timeout(8000)

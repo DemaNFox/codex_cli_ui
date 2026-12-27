@@ -81,24 +81,28 @@ export function ClientTokenSettings({ csrfToken }: { csrfToken: string }) {
         Ключ позволяет отправлять задачи в этот серверный Codex. Сохраните его в системном хранилище
         секретов клиента: повторно он не показывается.
       </p>
-      <form onSubmit={(event) => void create(event)}>
-        <label htmlFor="client-token-name">Имя устройства</label>
-        <input
-          id="client-token-name"
-          value={name}
-          maxLength={80}
-          required
-          onChange={(event) => setName(event.target.value)}
-        />
-        <label htmlFor="client-token-days">Срок действия, дней</label>
-        <input
-          id="client-token-days"
-          type="number"
-          min={1}
-          max={365}
-          value={days}
-          onChange={(event) => setDays(Number(event.target.value))}
-        />
+      <form className="client-key-form" onSubmit={(event) => void create(event)}>
+        <label htmlFor="client-token-name">
+          Имя устройства
+          <input
+            id="client-token-name"
+            value={name}
+            maxLength={80}
+            required
+            onChange={(event) => setName(event.target.value)}
+          />
+        </label>
+        <label htmlFor="client-token-days">
+          Срок действия, дней
+          <input
+            id="client-token-days"
+            type="number"
+            min={1}
+            max={365}
+            value={days}
+            onChange={(event) => setDays(Number(event.target.value))}
+          />
+        </label>
         <label>
           <input
             type="checkbox"
@@ -107,7 +111,11 @@ export function ClientTokenSettings({ csrfToken }: { csrfToken: string }) {
           />{' '}
           Разрешить отмену задач
         </label>
-        <button type="submit" disabled={busy || !name.trim() || days < 1 || days > 365}>
+        <button
+          className="secondary"
+          type="submit"
+          disabled={busy || !name.trim() || days < 1 || days > 365}
+        >
           Выпустить ключ
         </button>
       </form>

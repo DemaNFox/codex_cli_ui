@@ -2253,12 +2253,29 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
     if (!project) throw new HttpError(409, 'THREAD_PROJECT_MISSING');
     const cwd = await canonicalProjectPath(pathPolicy, project);
     if (serverClosing) throw new Error('SERVER_CLOSING');
+    // Only an existing thread's historical read may refer to its recorded old location.
+    // Resume, turn, permission and reconciliation gates still require the canonical cwd.
+    const validateHistoryLocation = async (native: { id: string; cwd: string }) => {
+      if (native.id === existing.id && native.cwd === cwd) return;
+      if (
+        native.id === existing.id &&
+        reconcileTurnId === undefined &&
+        repository.database
+          .prepare(
+            'SELECT 1 FROM relocated_thread_history WHERE thread_id=? AND project_id=? AND previous_cwd=? AND canonical_cwd=?',
+          )
+          .get(existing.id, project.id, native.cwd, cwd) &&
+        (await pathPolicy.canonicalize(native.cwd).catch(() => null)) === cwd
+      )
+        return;
+      throw new HttpError(502, 'APP_SERVER_CWD_MISMATCH');
+    };
     const nativeVersionBeforeRead = nativeActivityVersions.get(existing.id) ?? null;
     let result = threadResponseSchema.parse(
       await appServer.request('thread/read', { threadId: existing.id, includeTurns }),
     );
     if (serverClosing) throw new Error('SERVER_CLOSING');
-    if (result.thread.cwd !== cwd) throw new HttpError(502, 'APP_SERVER_CWD_MISMATCH');
+    await validateHistoryLocation(result.thread);
     let liveActiveTurnId = activeTurnIdForThread(existing.id);
     let authoritativeStatus = statusType(result.thread.status);
     let turnsForRuntime: unknown = result.thread.turns;
@@ -2275,7 +2292,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
         turnsForRuntime = result.thread.turns;
       } else turnsForRuntime = await readNativeTurnHead(appServer, existing.id);
       if (serverClosing) throw new Error('SERVER_CLOSING');
-      if (result.thread.cwd !== cwd) throw new HttpError(502, 'APP_SERVER_CWD_MISMATCH');
+      await validateHistoryLocation(result.thread);
       authoritativeStatus = statusType(result.thread.status);
     }
     const turnHistoryAvailable = Array.isArray(turnsForRuntime);
@@ -2290,7 +2307,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
           await appServer.request('thread/read', { threadId: existing.id, includeTurns }),
         );
         if (serverClosing) throw new Error('SERVER_CLOSING');
-        if (confirmation.thread.cwd !== cwd) throw new HttpError(502, 'APP_SERVER_CWD_MISMATCH');
+        await validateHistoryLocation(confirmation.thread);
         const confirmationTurns = includeTurns
           ? confirmation.thread.turns
           : await readNativeTurnHead(appServer, existing.id);
@@ -7711,8 +7728,11 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
       .parse(request.query);
     if (query.threadId !== undefined && !repository.getThread(query.threadId))
       throw new HttpError(404, 'THREAD_NOT_FOUND');
-    const projectPaths = await Promise.all(
-      repository.listProjects().map(async (project) => canonicalProjectPath(pathPolicy, project)),
+    const checkedPaths = await Promise.allSettled(
+      repository.listProjects().map((project) => canonicalProjectPath(pathPolicy, project)),
+    );
+    const projectPaths = checkedPaths.flatMap((result) =>
+      result.status === 'fulfilled' ? [result.value] : [],
     );
     const [accountRaw, skillsRaw] = await Promise.all([
       appServer.request('account/read', { refreshToken: false }),
@@ -7726,6 +7746,8 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
     if (skills.data.some((entry) => !projectPaths.includes(entry.cwd)))
       throw new HttpError(502, 'APP_SERVER_CWD_MISMATCH');
     const warnings: string[] = [];
+    if (projectPaths.length !== checkedPaths.length)
+      warnings.push('Некоторые папки проектов недоступны. Их инструкции не загружены.');
     let rateLimits: z.infer<typeof accountRateLimitSchema>[] | null = null;
     let rateLimitReset = publicAutoRateLimitReset(
       repository.getAutoRateLimitReset('unsupported'),
