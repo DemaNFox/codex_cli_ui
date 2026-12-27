@@ -20,6 +20,10 @@ class GuardError(ValueError):
     """A safe, operator-facing storage guard failure."""
 
 
+class LowSpace(GuardError):
+    """Only a confirmed space shortage is automatically recoverable."""
+
+
 def parse_config(path: pathlib.Path) -> dict[str, str]:
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -89,7 +93,7 @@ def check_storage(
 
     database_parent = nearest_existing_parent(database.parent)
     if shutil.disk_usage(database_parent).free < minimum_free:
-        raise GuardError("available storage is below CODEX_WEB_MIN_FREE_BYTES")
+        raise LowSpace("available storage is below CODEX_WEB_MIN_FREE_BYTES")
 
     if database.exists() or database.is_symlink():
         info = database.lstat()
@@ -123,6 +127,7 @@ def main() -> int:
     )
     parser.add_argument("--additional-releases", type=int, default=0)
     parser.add_argument("--check-releases", action="store_true")
+    parser.add_argument("--enforce", action="store_true")
     args = parser.parse_args()
     try:
         values = parse_config(args.config)
@@ -133,7 +138,7 @@ def main() -> int:
         )
     except GuardError as error:
         print(f"storage guard failed: {error}", file=sys.stderr)
-        return 1
+        return 75 if isinstance(error, LowSpace) and args.enforce else 1
     return 0
 
 
