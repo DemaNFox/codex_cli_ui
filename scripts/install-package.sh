@@ -566,6 +566,7 @@ resource_rollback_paths=(
   /etc/systemd/system/codex-web-ui-codex-update-broker.socket
   /etc/systemd/system/codex-web-ui-codex-update-broker@.service
   /etc/systemd/system/codex-web-ui-codex-update.service
+  /etc/systemd/system/codex-web-ui-codex-discovery.service
   /usr/local/libexec/codex-web-ui-codex-update-broker
   /usr/local/libexec/codex-web-ui-codex-update-worker
   /usr/local/sbin/codex-web-ui-stage-codex-update
@@ -808,7 +809,7 @@ fi
 atomic_symlink "$release_dir/apps/web/dist" /opt/codex-web-ui/web-current
 web_switched=true
 
-for unit in codex-web-ui@.service codex-web-ui-app-server.socket codex-web-ui-resource-broker.socket codex-web-ui-resource-broker@.service codex-web-ui-project-path-broker.socket codex-web-ui-project-path-broker@.service codex-web-ui-codex-update-broker.socket codex-web-ui-codex-update-broker@.service codex-web-ui-codex-update.service codex-web-ui-workload.slice codex-web-ui-storage-guard@.service codex-web-ui-storage-guard@.timer; do
+for unit in codex-web-ui@.service codex-web-ui-app-server.socket codex-web-ui-resource-broker.socket codex-web-ui-resource-broker@.service codex-web-ui-project-path-broker.socket codex-web-ui-project-path-broker@.service codex-web-ui-codex-update-broker.socket codex-web-ui-codex-update-broker@.service codex-web-ui-codex-update.service codex-web-ui-codex-discovery.service codex-web-ui-workload.slice codex-web-ui-storage-guard@.service codex-web-ui-storage-guard@.timer; do
   install -m 0644 "$package/infra/systemd/$unit" "/etc/systemd/system/$unit"
 done
 if [[ $runner_mode == host-admin ]]; then

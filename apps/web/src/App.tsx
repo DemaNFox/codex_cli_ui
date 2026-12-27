@@ -2993,6 +2993,7 @@ function SubagentMenu({
 }
 
 function CodexUpdateSettings({
+  csrfToken,
   snapshot,
   discovery,
   busy,
@@ -3002,6 +3003,7 @@ function CodexUpdateSettings({
   onApply,
   onCheck,
 }: {
+  csrfToken: string;
   snapshot: CodexUpdateSnapshot | null;
   discovery: CodexVersionDiscovery | null;
   busy: boolean;
@@ -3011,12 +3013,53 @@ function CodexUpdateSettings({
   onApply: () => void;
   onCheck: () => void;
 }) {
+  const [automatic, autoSet] = useState<boolean | null>(null);
+  const [autoError, autoFail] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void api
+      .automaticUpdates()
+      .then((value) => {
+        if (live) autoSet(value);
+      })
+      .catch(() => {
+        if (live) autoFail(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+  const toggle = async (enabled: boolean) => {
+    autoSet(null);
+    autoFail(false);
+    try {
+      autoSet(await api.automaticUpdates(csrfToken, enabled));
+    } catch {
+      autoFail(true);
+    }
+  };
   const canApply =
     snapshot?.state === 'ready' ||
     (snapshot?.state === 'unavailable' && discovery?.state === 'available');
   return (
     <section className="codex-update" aria-labelledby="codex-update-title">
       <h3 id="codex-update-title">Обновление Codex</h3>
+      <label>
+        <input
+          type="checkbox"
+          checked={automatic === true}
+          disabled={automatic === null || busy}
+          onChange={(event) => void toggle(event.currentTarget.checked)}
+        />{' '}
+        Автоматически обновлять Codex CLI и подготовленные пакеты Web UI
+      </label>
+      <p>
+        Проверка каждые 15 минут. Обновление дождётся окончания работы и подтверждений. Очередь
+        продолжится после проверки готовности.
+      </p>
+      {autoError && (
+        <p role="alert">Проверьте состояние автообновления, открыв вкладку повторно.</p>
+      )}
       <dl className="status-grid codex-update-versions">
         <dt>Установлена</dt>
         <dd>{snapshot?.currentVersion ?? discovery?.currentVersion ?? 'нет данных'}</dd>
@@ -3346,6 +3389,7 @@ function SettingsDialog({
           )}
           {activeTab === 'updates' && (
             <CodexUpdateSettings
+              csrfToken={csrfToken}
               snapshot={codexUpdate}
               discovery={codexUpdateDiscovery}
               busy={codexUpdateBusy}

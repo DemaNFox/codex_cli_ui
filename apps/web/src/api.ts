@@ -26,6 +26,7 @@ import type {
 } from '@codex-web/contracts';
 
 export type TaskState = {
+  progress?: { id: number; source: string; note: string; at: string }[];
   threadId: string;
   project: string;
   revision: number;
@@ -717,6 +718,13 @@ export const api = {
         ? `/api/system/capabilities?${new URLSearchParams({ threadId }).toString()}`
         : '/api/system/capabilities',
     ),
+  automaticUpdates: async (csrfToken?: string, enabled?: boolean) =>
+    (
+      await request<{ data: { enabled: boolean } }>(
+        '/api/system/automatic-updates',
+        csrfToken ? { method: 'PUT', csrfToken, body: { enabled } } : {},
+      )
+    ).data.enabled,
   codexUpdate: async () =>
     unwrapData(
       await request<CodexUpdateSnapshot | { data: CodexUpdateSnapshot }>(

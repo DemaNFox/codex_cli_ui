@@ -331,6 +331,7 @@ function installAuthenticatedApi(
     if (url === '/api/models') return Promise.resolve(jsonResponse(models));
     if (url.startsWith('/api/system/capabilities'))
       return Promise.resolve(jsonResponse(capabilities));
+    if (url === '/api/system/automatic-updates') return jsonResponse({ data: { enabled: false } });
     if (url === '/api/system/codex-update')
       return Promise.resolve(jsonResponse({ data: unavailableCodexUpdate }));
     if (url === '/api/system/codex-update/discovery')

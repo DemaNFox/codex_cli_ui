@@ -30,6 +30,8 @@ def history(thread):
                 raise ValueError('Desktop app-server unavailable')
         rpc(1,'initialize',dict(clientInfo=dict(name='desktop_bridge',version='1.0.0')))
         rpc(None,'initialized',{})
+        if thread is None:
+            return rpc(2,'thread/list',dict(limit=100,sortKey='updated_at',archived=False,sourceKinds=['vscode','cli']))['data']
         return rpc(2,'thread/read',dict(threadId=thread,includeTurns=True))['thread']['turns']
     finally:
         timer.cancel()
@@ -104,9 +106,117 @@ def show(obj):
     print(json.dumps(obj, ensure_ascii=False))
 
 
+
+def logger(db, local, args):
+    import time
+    import hashlib
+    import datetime
+    now = int(time.time())
+    db.executescript("""
+    CREATE TABLE IF NOT EXISTS watched(local TEXT PRIMARY KEY, updated INTEGER);
+    CREATE TABLE IF NOT EXISTS snapshots(
+        id INTEGER PRIMARY KEY, local TEXT, stamp INTEGER, digest TEXT,
+        content BLOB, sent INTEGER DEFAULT 0, UNIQUE(local,digest));
+    CREATE TABLE IF NOT EXISTS scan(id INTEGER PRIMARY KEY, stamp INTEGER);
+    """)
+    if args.cmd == 'history':
+        rows = db.execute('SELECT content FROM snapshots WHERE local=? ORDER BY id DESC LIMIT 60',(local,))
+        return show([json.loads(seal(row[0],True)) for row in rows])
+    if args.cmd != 'sync' and not local:
+        raise ValueError('Run inside Codex Desktop')
+    db.execute("CREATE TABLE IF NOT EXISTS pinned(local TEXT PRIMARY KEY, expires INTEGER)")
+    db.execute("DELETE FROM pinned WHERE expires<?",(now,))
+    if local:
+        db.execute('INSERT OR IGNORE INTO watched VALUES(?,0)',(local,))
+        if args.cmd in ('watch','checkpoint'):
+            db.execute("INSERT OR REPLACE INTO pinned VALUES(?,?)",(local,now+86400))
+    db.commit()
+    seen = dict(db.execute('SELECT local,updated FROM watched'))
+    links = {k:(r,v) for k,r,v in db.execute('SELECT local,remote,revision FROM links WHERE revision>0')}
+    selected = {}
+    if args.cmd == 'sync':
+        since = db.execute('SELECT stamp FROM scan WHERE id=1').fetchone()
+        since = since[0]-60 if since else now-300
+        for item in history(None):
+            if item['updatedAt']>=since and item['updatedAt']>seen.get(item['id'],0):
+                selected[item['id']]=item['updatedAt']
+        pinned={r[0] for r in db.execute("SELECT local FROM pinned")}
+        for tid in {*links,*pinned,*([local] if local else [])}:
+            selected.setdefault(tid,now)
+        for tid in list(seen):
+            if tid not in selected and seen[tid]>=now-600 and seen[tid]<now-90:
+                selected[tid]=seen[tid]
+    else:
+        selected[local]=now
+    saved=failed=sent=0
+    for tid,stamp in selected.items():
+        try:
+            if args.cmd=='checkpoint':
+                text=sys.stdin.read().strip()
+                if sensitive(text):
+                    raise ValueError('Possible secret')
+                if not text or len(text.encode('utf-16-le'))>7400:
+                    raise ValueError('Checkpoint required (1–3700 UTF-16 units)')
+                data=dict(stage='checkpoint',text=text)
+            else:
+                turns=history(tid)
+                if not turns:
+                    continue
+                t=turns[-1]
+                visible_text=visible([t],None)
+                # Only public messages, never raw tool or reasoning items.
+                text='\n'.join(role+' '+msg[:800] for role,msg in visible_text[-3:])
+                if sensitive(text):
+                    text='[redacted]'
+                data=dict(stage=t.get('status','unknown'),turn=t['id'],text=text,
+                          events=len(t.get('items',[])))
+            digest=hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
+            data['at']=datetime.datetime.now(datetime.timezone.utc).isoformat()
+            record=seal(json.dumps(data).encode())
+            cursor=db.execute('INSERT OR IGNORE INTO snapshots(local,stamp,digest,content,sent) VALUES(?,?,?,?,?)',(tid,now,digest,record,0 if tid in links else 1))
+            saved+=cursor.rowcount
+            db.execute('INSERT OR REPLACE INTO watched VALUES(?,?)',(tid,stamp))
+            db.execute('DELETE FROM snapshots WHERE local=? AND id<=(SELECT id FROM snapshots WHERE local=? ORDER BY id DESC LIMIT 1 OFFSET 60)',(tid,tid))
+            db.commit()
+        except (OSError,ValueError,KeyError,IndexError):
+            if args.cmd!='sync':
+                raise
+            failed+=1
+    if args.cmd=='sync' and not failed:
+        db.execute('INSERT OR REPLACE INTO scan VALUES(1,?)',(now,))
+        db.commit()
+    for tid,(remote,rev) in links.items():
+        if args.cmd!='sync' and tid!=local:
+            continue
+        for ident,digest,content in db.execute('SELECT id,digest,content FROM snapshots WHERE local=? AND sent=0 ORDER BY id LIMIT 12',(tid,)).fetchall():
+            try:
+                data=json.loads(seal(content,True))
+                # Auto sync transmits operational metadata only. Text requires a deliberate checkpoint.
+                note=data['stage']+' · '+data['at']
+                if data['stage']=='checkpoint':
+                    if sensitive(data['text']):
+                        raise ValueError('Possible secret')
+                    note+='\n'+data['text']
+                else:
+                    note+=' · '+str(data['events'])+' events'
+                api('/'+remote+'/progress',dict(revision=rev,receipt=digest,note=note))
+                db.execute('UPDATE snapshots SET sent=1 WHERE id=?',(ident,))
+                db.commit()
+                sent+=1
+            except (OSError,ValueError):
+                failed+=1
+                break
+    show(dict(saved=saved,sent=sent,failed=failed))
+    if failed:
+        raise ValueError('Some checkpoints unavailable. Retry sync.')
+
+
+def sensitive(context):
+    return re.search(r'cwx_[a-z0-9-]{36}\.|-----BEGIN [A-Z ]*PRIVATE KEY|sk-[A-Za-z0-9_-]{24,}|Bearer\s+[A-Za-z0-9._-]{20,}|(?:password|token|secret)\s*[:=]\s*\S{8,}',context,re.I)
+
 def main():
     cli = argparse.ArgumentParser()
-    cli.add_argument('cmd', choices=['list','status','pull','push','retry','preview','context'])
+    cli.add_argument('cmd', choices=['list','status','pull','push','retry','preview','context','sync','watch','history','checkpoint'])
     cli.add_argument('target', nargs='?', help='server thread ID')
     cli.add_argument('--project', help='registered project ID for first push')
     cli.add_argument('--summary', action='store_true', help='send only the reviewed checkpoint from stdin')
@@ -128,6 +238,8 @@ def main():
 def transfer(db, local, args):
     db.execute('CREATE TABLE IF NOT EXISTS links(local TEXT PRIMARY KEY, remote TEXT UNIQUE, revision INTEGER, cursor TEXT)')
     db.execute('CREATE TABLE IF NOT EXISTS pending(local TEXT PRIMARY KEY, request BLOB)')
+    if args.cmd in ('sync','watch','history','checkpoint'):
+        return logger(db,local,args)
     db.execute('BEGIN IMMEDIATE')
     row = db.execute('SELECT remote,revision,cursor FROM links WHERE local=?',(local,)).fetchone()
     target = args.target or (row and row[0])
@@ -179,7 +291,7 @@ def transfer(db, local, args):
             cursor = turns[-1]['id']
             messages = [] if args.summary else visible(turns,row and row[2])
             context = note+'\n'+json.dumps({'desktop':local,'messages':messages},ensure_ascii=False)
-            if re.search(r'cwx_[a-z0-9-]{36}\.|-----BEGIN [A-Z ]*PRIVATE KEY|sk-[A-Za-z0-9_-]{24,}|Bearer\s+[A-Za-z0-9._-]{20,}|(?:password|token|secret)\s*[:=]\s*\S{8,}',context,re.I):
+            if sensitive(context):
                 raise ValueError('Possible secret. Review and use --summary with a clean checkpoint.')
             if args.cmd=='preview':
                 return show({'context':context,'units':len(context.encode('utf-16-le'))//2})
@@ -211,6 +323,8 @@ def transfer(db, local, args):
     checkout = body.get('action')=='checkout'
     revision = result['revision'] if checkout else 0
     db.execute('INSERT INTO links VALUES(?,?,?,?) ON CONFLICT(local) DO UPDATE SET revision=excluded.revision,cursor=excluded.cursor',(local,remote,revision,cursor))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshots'").fetchone():
+        db.execute('UPDATE snapshots SET sent=1 WHERE local=?',(local,))
     db.execute('DELETE FROM pending WHERE local=?',(local,))
     db.commit()
     show({'thread':remote,'owner':'pc' if checkout else 'server','status':result.get('status','checkout' if checkout else 'queued')})

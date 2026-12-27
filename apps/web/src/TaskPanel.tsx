@@ -268,6 +268,17 @@ export function TaskPanel({
                 Передача блокирует новые запуски проекта в Web UI. Исходники синхронизируйте
                 отдельно. После возврата проверьте черновик и отправьте его вручную.
               </small>
+              {!!state.progress?.length && (
+                <details>
+                  <summary>Автозаписи · {state.progress.length}</summary>
+                  {state.progress.map((p) => (
+                    <p key={p.id} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                      {new Date(p.at).toLocaleString('ru')} · {p.source === 'pc' ? 'ПК' : 'Сервер'}{' '}
+                      · {p.note}
+                    </p>
+                  ))}
+                </details>
+              )}
               <details>
                 <summary>Журнал · {state.entries.length}</summary>
                 {state.entries.map((e) => (

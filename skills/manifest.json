@@ -7,8 +7,7 @@
     "security-threat-model",
     "systematic-debugging",
     "webapp-testing",
-    "goal-progress-guard",
-    "project-handoff"
+    "project-logger"
   ],
   "bundle_manifest": "bundle.manifest.json",
   "install_subdirectory": "skills"

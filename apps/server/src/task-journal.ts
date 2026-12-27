@@ -96,7 +96,26 @@ export class TaskJournal {
  CREATE TABLE IF NOT EXISTS project_execution(
  project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
- owner TEXT NOT NULL CHECK(owner IN ('pc','server','checking')));`);
+ owner TEXT NOT NULL CHECK(owner IN ('pc','server','checking')));
+    CREATE TABLE IF NOT EXISTS task_progress (
+      id INTEGER PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+      source TEXT NOT NULL, receipt TEXT NOT NULL, note TEXT NOT NULL, at TEXT NOT NULL,
+      UNIQUE(thread_id,source,receipt));
+    CREATE INDEX IF NOT EXISTS task_progress_recent ON task_progress(thread_id,id DESC);
+    CREATE TRIGGER IF NOT EXISTS task_progress_bound AFTER INSERT ON task_progress BEGIN
+      DELETE FROM task_progress WHERE thread_id=NEW.thread_id AND id<=(
+      SELECT id FROM task_progress WHERE thread_id=NEW.thread_id ORDER BY id DESC LIMIT 1 OFFSET 60);
+    END;
+    CREATE TRIGGER IF NOT EXISTS task_progress_events AFTER INSERT ON events
+    WHEN NEW.kind IN ('user-message','turn','plan') OR
+      (NEW.kind='agent-message' AND NEW.phase='completed' AND json_extract(NEW.payload_json,'$.messagePhase')='final_answer')
+    BEGIN
+      INSERT OR IGNORE INTO task_progress(thread_id,source,receipt,note,at)
+      VALUES(NEW.thread_id,'server',CAST(NEW.id AS TEXT),
+        NEW.kind||' · '||NEW.phase||' '||substr(coalesce(json_extract(NEW.payload_json,'$.text'),json_extract(NEW.payload_json,'$.explanation'),''),1,2000),NEW.created_at);
+    END;
+    CREATE TABLE IF NOT EXISTS automatic_updates(id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL);
+    INSERT OR IGNORE INTO automatic_updates VALUES(1,0);`);
   }
   lock(project: string) {
     return this.repo.database
@@ -130,6 +149,11 @@ export class TaskJournal {
     }[];
     return {
       entries,
+      progress: this.repo.database
+        .prepare(
+          'SELECT id,source,note,at FROM task_progress WHERE thread_id=? ORDER BY id DESC LIMIT 60',
+        )
+        .all(thread),
       revision: entries[0]?.id ?? 0,
       owner: entries[0]?.owner ?? 'server',
       profile: entries[0]?.profile ?? 'read-only',

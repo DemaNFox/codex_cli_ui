@@ -1479,7 +1479,18 @@ describe('Codex routes', () => {
     expect(first.statusCode, first.body).toBe(200);
     const revision = first.json<{ data: { revision: number } }>().data.revision;
     expect((await post(check)).json()).toEqual(first.json());
+    const checkpoint = () =>
+      app.inject({
+        method: 'POST',
+        url: url + '/progress',
+        headers,
+        payload: { revision, note: 'verified', receipt: 'a'.repeat(64) },
+      });
+    expect((await checkpoint()).statusCode).toBe(200);
+    expect((await checkpoint()).statusCode).toBe(200);
     const page = await app.inject({ url: url + '?after=0&revision=' + revision, headers });
+    expect(page.body.match(/verified/g)).toHaveLength(1);
+    expect(page.body).toContain('user-message');
     expect(page.body).toContain('visible');
     expect(page.body).not.toContain('hidden');
     const back = {
@@ -1501,6 +1512,7 @@ describe('Codex routes', () => {
     repository.database.exec('DROP TRIGGER fail_queue');
     const ok = await post(back);
     expect(ok.statusCode, ok.body).toBe(200);
+    expect((await checkpoint()).statusCode).toBe(409);
     expect((await post(back)).json()).toEqual(ok.json());
     expect((await post({ ...back, context: 'different' })).statusCode).toBe(409);
     expect(repository.getQueuedTurnByIdempotency(id, back.idempotencyKey)?.request).toMatchObject({
@@ -4856,6 +4868,46 @@ describe('Codex routes', () => {
     expect(appServer.requests).toHaveLength(requestCount);
   });
 
+  it('requires opt-in, defers automatic updates during work and uses the fixed broker', async () => {
+    const broker = new FakeCodexUpdateBroker();
+    const { app, appServer, projectPath } = await fixture(
+      2,
+      undefined,
+      (root) => new AttachmentStore(root),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      broker,
+    );
+    const { headers } = await login(app);
+    const url = '/api/system/automatic-updates';
+    const set = (enabled: boolean) =>
+      app.inject({ method: 'PUT', url, headers, payload: { enabled } });
+    expect((await app.inject({ url, headers })).json()).toMatchObject({ data: { enabled: false } });
+    expect(
+      (await app.inject({ method: 'PUT', url, payload: { enabled: true } })).statusCode,
+    ).toBeGreaterThanOrEqual(400);
+    const project = await createProject(app, projectPath, headers);
+    const threadId = await createThread(app, project.id, headers);
+    appServer.emit({
+      method: 'turn/started',
+      params: { threadId, turn: { id: 'busy', status: 'inProgress' } },
+    });
+    expect((await set(true)).statusCode).toBe(200);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(broker.applyCalls).toBe(0);
+    await set(false);
+    appServer.emit({
+      method: 'turn/completed',
+      params: { threadId, turn: { id: 'busy', status: 'completed' } },
+    });
+    await set(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(broker.applyCalls).toBe(1);
+    await set(true);
+    expect(broker.applyCalls).toBe(1);
+  });
   it('applies a Codex update while all execution work is idle', async () => {
     const updateBroker = new FakeCodexUpdateBroker();
     const { app, appServer, projectPath } = await fixture(

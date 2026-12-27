@@ -48,13 +48,18 @@ class Bridge(unittest.TestCase):
                 self.assertIn('привет', calls[0]['context'])
                 with self.assertRaises(ValueError):
                     invoke('push')
+                invoke('watch')
                 invoke('pull')
+                invoke('checkpoint')
+                self.assertEqual(calls[-1]['revision'],2)
+                self.assertIn('цель',calls[-1]['note'])
+                invoke('checkpoint')
                 turns.append(dict(id='2',items=[]))
                 invoke('push')
                 self.assertEqual(calls[-1]['revision'],2)
                 self.assertEqual(calls[-1]['action'],'return')
                 self.assertNotIn('привет',calls[-1]['context'])
-                self.assertEqual(len(calls),4)
+                self.assertEqual(len(calls),5)
 
 
 if __name__ == '__main__':

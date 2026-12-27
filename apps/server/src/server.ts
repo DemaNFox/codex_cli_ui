@@ -3695,9 +3695,19 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
     return { data: discovery };
   });
 
-  app.post('/api/system/codex-update/apply', async (request, reply) => {
-    csrfGuard(auth, request);
-    applyCodexUpdateRequestSchema.parse(request.body ?? {});
+  const updateEnabled = () =>
+    repository.database.prepare('SELECT enabled FROM automatic_updates WHERE id=1').get()
+      ?.enabled === 1;
+  const autoBusy = () =>
+    codexUpdateWorkActive() ||
+    changingTasks.size > 0 ||
+    upgradeDrainRequested() ||
+    !appServer.ready ||
+    repository.listUnfinishedApprovals().length > 0 ||
+    !!repository.database
+      .prepare("SELECT 1 FROM project_execution WHERE owner!='pc' LIMIT 1")
+      .get();
+  const applyUpdate = async (automatic: boolean) => {
     if (codexUpdateInterlocked) throw new HttpError(409, 'CODEX_UPDATE_PENDING');
     if (codexUpdateWorkActive() || upgradeDrainRequested())
       throw new HttpError(
@@ -3713,6 +3723,15 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
     codexUpdateInterlocked = true;
     try {
       const before = await codexUpdateStatus();
+      if (
+        automatic &&
+        (serverClosing || !updateEnabled() || autoBusy() || before.state !== 'ready')
+      ) {
+        codexUpdateApplyPending = false;
+        codexUpdateInterlocked = before.state === 'applying' || before.state === 'rollback_failed';
+        if (!codexUpdateInterlocked) requestQueuedTurnDispatch();
+        return before;
+      }
       if (!['ready', 'failed', 'unavailable'].includes(before.state)) {
         codexUpdateApplyPending = false;
         codexUpdateInterlocked = before.state === 'applying' || before.state === 'rollback_failed';
@@ -3736,13 +3755,70 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
         availableVersion: snapshot.availableVersion,
         candidateReleaseId: snapshot.candidateReleaseId,
       });
-      return reply.code(202).send({ data: snapshot });
+      return snapshot;
     } catch (error) {
       codexUpdateApplyPending = false;
       if (error instanceof CodexUpdateBrokerError)
         throw new HttpError(503, error.code, error.message);
       throw error;
     }
+  };
+  app.post('/api/system/codex-update/apply', async (request, reply) => {
+    csrfGuard(auth, request);
+    applyCodexUpdateRequestSchema.parse(request.body ?? {});
+    return reply.code(202).send({ data: await applyUpdate(false) });
+  });
+  let checking = false,
+    nextCheck = 0;
+  const autoTick = async () => {
+    if (
+      serverClosing ||
+      checking ||
+      !dependencies.codexUpdateBroker ||
+      codexUpdateApplyPending ||
+      (!updateEnabled() && !codexUpdateInterlocked) ||
+      Date.now() < nextCheck
+    )
+      return;
+    checking = true;
+    try {
+      const status = await codexUpdateStatus();
+      if (serverClosing) return;
+      if (!codexUpdateInterlocked) requestQueuedTurnDispatch();
+      if (!updateEnabled()) return;
+      if (status.state === 'ready' && !autoBusy() && !codexUpdateInterlocked)
+        await applyUpdate(true);
+      nextCheck = Date.now() + (['ready', 'applying'].includes(status.state) ? 30000 : 900000);
+    } catch {
+      if (!serverClosing) repository.audit('codex_update.automatic', 'failed', {});
+      nextCheck = Date.now() + 60000;
+    } finally {
+      checking = false;
+    }
+  };
+  const timer = setInterval(() => void autoTick(), 30000);
+  timer.unref();
+  app.addHook('onClose', () => {
+    clearInterval(timer);
+  });
+  app.get('/api/system/automatic-updates', (request) => {
+    auth.authenticate(request);
+    return { data: { enabled: updateEnabled() } };
+  });
+  app.put('/api/system/automatic-updates', (request) => {
+    csrfGuard(auth, request);
+    const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(request.body);
+    if (enabled && !dependencies.codexUpdateBroker)
+      throw new HttpError(503, 'CODEX_UPDATE_UNAVAILABLE');
+    if (updateEnabled() !== enabled) {
+      repository.database
+        .prepare('UPDATE automatic_updates SET enabled=? WHERE id=1')
+        .run(enabled ? 1 : 0);
+      repository.audit('codex_update.automatic', 'succeeded', { enabled });
+      nextCheck = 0;
+      if (enabled) setImmediate(() => void autoTick());
+    }
+    return { data: { enabled } };
   });
 
   app.get('/api/system/resource-limits', async (request) => {
@@ -3874,6 +3950,36 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
           .map((t) => ({ id: t.id, name: t.name, owner: tasks.snapshot(t.id).owner })),
       })),
     };
+  });
+  app.post('/api/desktop/:id/progress', (request, reply) => {
+    const client = desktopAuth(request, reply);
+    const id = parseId(request),
+      thread = repository.getThread(id);
+    if (!thread || thread.archived) throw new HttpError(404, 'THREAD_NOT_FOUND');
+    const input = z
+      .object({
+        revision: z.number().int().positive(),
+        receipt: z.string().regex(/^[a-f0-9]{64}$/),
+        note: z.string().trim().min(1).max(4000),
+      })
+      .strict()
+      .parse(request.body);
+    const lock = tasks.lock(thread.projectId);
+    if (
+      lock?.threadId !== id ||
+      lock.owner !== 'pc' ||
+      tasks.snapshot(id).revision !== input.revision ||
+      changingTasks.has(thread.projectId)
+    )
+      throw new HttpError(409, 'TASK_REVISION_CHANGED');
+    const saved = repository.database
+      .prepare(
+        "INSERT OR IGNORE INTO task_progress(thread_id,source,receipt,note,at) VALUES(?,'pc',?,?,?)",
+      )
+      .run(id, input.receipt, input.note, new Date().toISOString());
+    if (saved.changes)
+      repository.audit('desktop.checkpoint', 'succeeded', { threadId: id, client: client.id });
+    return { data: { revision: input.revision } };
   });
   app.get('/api/desktop/:id', async (request, reply) => {
     desktopAuth(request, reply);

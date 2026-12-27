@@ -95,7 +95,9 @@ def main() -> int:
     }
 
     task = dict(threadId="t1", project="Test", revision=0, entries=[], owner="server", goal=None)
+    automatic = False
     def api(route: Route) -> None:
+        nonlocal automatic
         nonlocal signed_in, archived, thread_name, resolved_user_input, resolved_permission
         nonlocal active_turn_attachment_uploaded, active_turn_steer
         nonlocal push_subscribed
@@ -419,6 +421,10 @@ def main() -> int:
                 raise AssertionError("API-key login sent an unexpected payload")
             api_key_connected = True
             payload(route, 200, {"data": {"type": "apiKey", "connected": True}})
+        elif path == "/api/system/automatic-updates":
+            if request.method == "PUT":
+                automatic = request.post_data_json["enabled"]
+            payload(route,200,{"data":{"enabled":automatic}})
         elif path == "/api/system/codex-update" and request.method == "GET":
             if codex_update_state == "applying":
                 codex_update_state = "current"
@@ -1475,6 +1481,19 @@ def main() -> int:
         page.get_by_role("heading", name="Фоновая задача").wait_for()
         page.goto(f"{BASE_URL}/?threadId=t1", wait_until="domcontentloaded")
         page.get_by_role("heading", name="Переносимый чат").wait_for()
+        if os.environ.get("CODEX_WEB_AUTO_ONLY") == "1":
+            page.set_viewport_size({"width":1440,"height":900})
+            page.set_default_timeout(6000)
+            page.get_by_role("button", name="Открыть настройки профиля owner").click()
+            settings = page.get_by_role("dialog", name="Настройки")
+            settings.get_by_role("tab", name="Обновления").click()
+            auto = settings.get_by_label("Автоматически обновлять Codex CLI", exact=False)
+            auto.click()
+            page.wait_for_function("document.querySelector('.codex-update input').checked && !document.querySelector('.codex-update input').disabled")
+            auto.click()
+            page.wait_for_function("!document.querySelector('.codex-update input').checked && !document.querySelector('.codex-update input').disabled")
+            print("automatic update toggle OK")
+            return 0
         if os.environ.get("CODEX_WEB_TASK_ONLY") == "1":
             page.set_default_timeout(5000)
             page.get_by_text("Цель и передача", exact=False).first.click()

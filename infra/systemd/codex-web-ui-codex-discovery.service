@@ -1,0 +1,24 @@
+[Unit]
+Description=Refresh official stable Codex metadata for the offline update broker
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/codex-web-ui-codex-update-broker --runtime-candidate-json
+TimeoutStartSec=12s
+UMask=0077
+StandardOutput=null
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/run/codex-web-ui
+InaccessiblePaths=-/etc/codex-web-ui -/var/lib/codex-web-ui -/run/docker.sock -/run/containerd

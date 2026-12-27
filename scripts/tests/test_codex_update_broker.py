@@ -129,6 +129,16 @@ class CodexUpdateBrokerTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(target), encoding="utf-8")
 
+    def test_staged_web_upgrade_at_same_runtime_never_downgrades(self):
+        for folder, version in [(self.current,"0.1.0"),(self.candidate,"0.2.0")]:
+            path=folder/"release.json"
+            manifest=json.loads(path.read_text())
+            manifest["version"]=version
+            manifest["runtime"]["codex"]["versionPin"]="codex-cli 0.154.0"
+            path.write_text(json.dumps(manifest))
+        self.assertEqual(self.broker.snapshot()["snapshot"]["state"],"ready")
+        self.assertFalse(self.broker.newer(self.broker.validate_candidate(),"codex-cli 0.155.0"))
+
     def test_status_reports_only_verified_fixed_candidate(self) -> None:
         result = self.broker.handle(self.request("status"))
         self.assertEqual(

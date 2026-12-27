@@ -310,9 +310,28 @@ class CodexUpdateBroker:
         latest = self.latest_version()
         return RuntimeCandidate(package_root, f"runtime-{latest}", f"codex-cli {latest}")
 
+    def newer(self, candidate: Candidate | RuntimeCandidate, installed: str) -> bool:
+        if _version_tuple(candidate.version) != _version_tuple(installed):
+            return _version_tuple(candidate.version) > _version_tuple(installed)
+        if not isinstance(candidate, Candidate):
+            return False
+        current = self.current()[2].get("version")
+        staged = _load_manifest(candidate.path / "release.json").get("version")
+        if not all(isinstance(v, str) and re.fullmatch(r"\d+\.\d+\.\d+", v) for v in (current, staged)):
+            return False
+        return tuple(map(int, staged.split("."))) > tuple(map(int, current.split(".")))
+
     def available_candidate(self) -> Candidate | RuntimeCandidate:
         try:
-            return self.validate_candidate()
+            candidate = self.validate_candidate()
+            if self.newer(candidate, self._current_version()):
+                return candidate
+            try:
+                return self.runtime_candidate()
+            except BrokerError as error:
+                if error.code != "UPDATE_UNAVAILABLE":
+                    raise
+                return candidate
         except BrokerError as error:
             if error.code != "UPDATE_UNAVAILABLE":
                 raise
@@ -369,7 +388,9 @@ class CodexUpdateBroker:
     def snapshot(self) -> dict[str, Any]:
         current_version = self._current_version()
         last_result, result_release_id = self._last_result()
-        if self._worker_active():
+        if last_result and last_result["status"] == "rollback_failed":
+            state, available_version, candidate_id = "rollback_failed", None, result_release_id
+        elif self._worker_active():
             try:
                 candidate = self.available_candidate()
                 available_version, candidate_id = candidate.version, candidate.release_id
@@ -390,7 +411,7 @@ class CodexUpdateBroker:
                 available_version, candidate_id = candidate.version, candidate.release_id
                 if result_release_id == candidate.release_id and last_result is not None and last_result["status"] != "succeeded":
                     state = "rollback_failed" if last_result["status"] == "rollback_failed" else "failed"
-                elif _version_tuple(candidate.version) <= _version_tuple(current_version):
+                elif not self.newer(candidate, current_version):
                     state = "current"
                 else:
                     state = "ready"
@@ -522,7 +543,7 @@ def main() -> int:
             return 0
         if arguments.resolve_update_json:
             candidate = broker.available_candidate()
-            if _version_tuple(candidate.version) <= _version_tuple(broker._current_version()):
+            if not broker.newer(candidate, broker._current_version()):
                 raise BrokerError("UPDATE_NOT_READY", "reviewed update is not newer than installed Codex")
             if isinstance(candidate, Candidate):
                 value = {"candidateReleaseId": candidate.release_id, "kind": "full-package", "path": str(candidate.path), "version": candidate.version.removeprefix("codex-cli ")}
@@ -531,6 +552,17 @@ def main() -> int:
             print(json.dumps(value, separators=(",", ":"), sort_keys=True))
             return 0
         assert arguments.serve_fd is not None
+        def cached_release() -> str:
+            # The broker retains AF_UNIX only. A fixed sandboxed service can refresh the cache.
+            try:
+                return latest_stable_version()
+            except BrokerError as error:
+                if error.code != "UPDATE_UNAVAILABLE":
+                    raise
+                if run_command([SYSTEMCTL, "start", "codex-web-ui-codex-discovery.service"]).returncode:
+                    raise
+                return latest_stable_version()
+        broker.latest_version = cached_release
         return _serve(arguments.serve_fd, broker, arguments.api_user)
     except BrokerError as error:
         sys.stderr.write(f"codex update broker: {error.code}: {error}\n")

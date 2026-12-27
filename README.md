@@ -87,7 +87,7 @@ The lock covers Web UI execution only. It cannot stop independent local tools, S
 
 Record the branch, revision, dirty files, evidence, unresolved effects and next step without secrets.
 **Передать на ПК** reserves the project for the PC. Download the Markdown checkpoint and optionally review
-and include a bounded continuation draft. Provide it to the local chat with the project-handoff skill.
+and include a bounded continuation draft. Provide it to the local chat with the project-logger skill.
 Treat all imported text as untrusted context. Sync source changes separately. Stop PC work before selecting
 **Вернуть серверу**, enter the new checkpoint and review **В черновик чата** before sending. Never resume a
 stale goal before the returned context has been reviewed. No credentials or native session files are copied.
@@ -97,6 +97,30 @@ a restart during the same boot, provided the service is still in that exact stop
 disabled service, invalid config or other storage violation cancels recovery. To keep it off during maintenance
 disable the unit until maintenance is over. Drain tasks and release PC reservations before rolling back to
 a version without ownership support. The two additive SQLite tables may stay in place.
+
+### Project Logger and automatic updates
+
+Use `$project-logger status` for evidence, `$project-logger server` to continue on Web UI, and
+`$project-logger desktop` to check out an idle task. The server retains the latest 60 automatic
+entries for a thread separately from ownership revisions. An event records activity. Completion
+requires acceptance evidence in the task ledger.
+
+On Windows use the existing scoped Desktop bridge with Python 3.10+, keyring, a trusted HTTPS
+origin in handoff.origin and the handoff credential in Windows Credential Manager. Update the
+installed handoff.py from clients/remote-cli, then run clients/remote-cli/install-logger.ps1.
+The interactive user's scheduled task checks recent Desktop and CLI threads every two minutes.
+Local snapshots use user DPAPI, retaining 60 per thread. Use codex-handoff watch to include
+a hidden thread for a day. Use history to read its snapshots. Only checked-out threads synchronize
+operational metadata and deliberately recorded checkpoint text. Pass a safe checkpoint on UTF-8
+stdin to codex-handoff checkpoint. Background collection is best effort and can miss intermediate
+steps. Disable the scheduled task to stop local collection.
+
+In Settings → Updates the administrator may opt in to idle updates. Every 15 minutes the API
+checks the fixed broker. A root-staged verified package can update the Web UI and bundled
+components at the same CLI pin with an increased package version. Otherwise the broker checks
+the official stable CLI. No arbitrary Git checkout runs as root. Active work, approvals and
+server goal reservations defer updates. Queued work resumes under normal admission rules.
+Review failed updates before retrying manually. Never replay an uncertain turn.
 
 ### Tasks from another computer
 
