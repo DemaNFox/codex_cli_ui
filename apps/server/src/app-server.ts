@@ -88,6 +88,7 @@ export const ALLOWED_REQUESTS = new Set([
   'model/list',
   'skills/list',
   'thread/start',
+  'thread/fork',
   'thread/resume',
   'thread/read',
   'thread/turns/list',

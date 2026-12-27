@@ -4932,11 +4932,14 @@ function Workspace({
     };
     const cachedNavigation = readNavigationCache(session.username);
     if (cachedNavigation) showNavigation(cachedNavigation);
-    void Promise.all([api.navigation(), preferencesRequest])
-      .then(([navigation, preferences]) => {
+    void api.navigation()
+      .then((navigation) => {
         if (cancelled || navigationEpoch !== navigationEpochRef.current) return;
         showNavigation(navigation);
         writeNavigationCache(session.username, navigation);
+      }).catch((cause:unknown)=>{if(!cancelled&&navigationEpoch===navigationEpochRef.current)setError(errorMessage(cause))});
+    void preferencesRequest.then(preferences=>{
+        if(cancelled||navigationEpoch!==navigationEpochRef.current)return;
         setModel(preferences.model ?? '');
         setEffort(preferences.reasoningEffort ?? '');
         setPermission(preferences.permissionPreset);
@@ -5176,7 +5179,9 @@ function Workspace({
         (value) => ({ value, error: null as unknown }),
         (cause: unknown) => ({ value: null, error: cause }),
       );
-      const cached = await readThreadHistoryCache(session.username, requestedThreadId);
+      // The first usable source paints immediately. A late preview cannot replace verified history.
+      const cacheRead=readThreadHistoryCache(session.username,requestedThreadId).catch(()=>null);
+      const cached=await Promise.race([cacheRead,snapshotRequest.then(()=>null),historyRequest.then(()=>null)]);
       let hasUsableSnapshot = Boolean(cached?.events.length);
       if (cancelled) return;
       historyCacheReadyThreadRef.current = requestedThreadId;
@@ -5186,7 +5191,9 @@ function Workspace({
         setThreadHistoryTruncated(cached.hasMore);
         setThreadLoadState('ready');
       }
-      for (const pendingRequest of [snapshotRequest, historyRequest]) {
+      const first=await Promise.race([snapshotRequest.then(()=>'preview'),historyRequest.then(()=>'detail')]);
+      const ordered=first==='detail' && (await historyRequest).value ? [historyRequest] : [snapshotRequest,historyRequest];
+      for (const pendingRequest of ordered) {
         try {
           const result = await pendingRequest;
           if (result.error)

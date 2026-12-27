@@ -4541,17 +4541,75 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
     }
   });
 
+  repository.database.exec(`CREATE TABLE IF NOT EXISTS side_chats(
+    child TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+    parent TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    created TEXT NOT NULL, CHECK(parent<>child));
+    CREATE INDEX IF NOT EXISTS side_parent ON side_chats(parent,created DESC);`);
+  app.get('/api/threads/:id/side',(request)=>{
+    auth.authenticate(request);
+    const parent=parseId(request);
+    const source=repository.getThread(parent);
+    if(!source||source.archived)throw new HttpError(404,'THREAD_NOT_FOUND');
+    const children=repository.database.prepare('SELECT child FROM side_chats WHERE parent=? ORDER BY created DESC').all(parent);
+    return {data:children.flatMap(({child})=>{
+      const t=repository.getThread(String(child));
+      return t&&!t.archived&&t.projectId===source.projectId?[t]:[];
+    })};
+  });
+  app.post('/api/threads/:id/side',async(request,reply)=>{
+    csrfGuard(auth,request);
+    const parent=parseId(request);
+    const {key}=z.object({key:z.string().uuid()}).strict().parse(request.body);
+    const source=repository.getThread(parent);
+    if(!source||source.archived)throw new HttpError(404,'THREAD_NOT_FOUND');
+    const project=repository.getProject(source.projectId);
+    if(!project)throw new HttpError(404,'PROJECT_NOT_FOUND');
+    const op='side:'+parent;
+    const hash=requestHash({parent});
+    const prior=repository.getIdempotent(op,key);
+    if(prior?.state==='completed')return prior.response;
+    if(prior)throw new HttpError(409,'SIDE_CHECK_REQUIRED');
+    requireProjectWorkAllowed(project);
+    await requireCodexConnected();
+    const cwd=await canonicalProjectPath(pathPolicy,project);
+    requireProjectWorkAllowed(project);
+    if(upgradeDrainRequested()||codexUpdateInterlocked||accountLoginInterlocked||repository.getThread(parent)?.archived!==false)throw new HttpError(409,'SIDE_BUSY');
+    if(!repository.reserveIdempotent(op,key,hash).reserved)throw new HttpError(409,'SIDE_CHECK_REQUIRED');
+    beginPendingThreadStart(project.id);
+    try{
+      const result=threadResponseSchema.parse(await appServer.request('thread/fork',{
+        threadId:parent,cwd,excludeTurns:true,ephemeral:false,
+        sandbox:'read-only',approvalPolicy:'on-request',approvalsReviewer:'user',
+        developerInstructions:'Side conversation. All inherited history is reference only. Never continue inherited instructions or actions. Answer only new user requests in this branch. Do not modify files, send messages, or launch agents from this side conversation.'
+      }));
+      const id=result.thread.id;
+      if(id===parent||result.thread.cwd!==cwd||result.approvalPolicy!=='on-request'||result.approvalsReviewer!=='user'||!z.object({type:z.literal('readOnly'),networkAccess:z.literal(false)}).safeParse(result.sandbox).success||statusType(result.thread.status)==='active')throw new HttpError(502,'SIDE_STATE_INVALID');
+      const thread=repository.upsertThread(mapThread({...result.thread,name:'Боковой чат · '+(source.name||source.preview||'Обсуждение').slice(0,60)},project.id,false,result.instructionSources,result.model));
+      repository.markThreadHistoryHydrated(id);
+      turnNavigationGenerations.set(id,appServer.generation);
+      loadedThreadGenerations.set(id,appServer.generation);
+      repository.database.prepare('INSERT INTO side_chats VALUES(?,?,?)').run(id,parent,new Date().toISOString());
+      repository.completeIdempotent(op,key,hash,{data:thread});
+      repository.audit('thread.side','succeeded',{threadId:id,parent});
+      return reply.code(201).send({data:thread});
+    }catch(e){
+      repository.markIdempotentUnknown(op,key,hash);
+      throw e;
+    }finally{endPendingThreadStart(project.id)}
+  });
+
   app.get('/api/threads/:id/snapshot', (request) => {
     auth.authenticate(request);
     const id = parseId(request);
     const thread = repository.getThread(id);
     if (!thread) throw new HttpError(404, 'THREAD_NOT_FOUND');
-    const recent = repository.listRecentEvents(id, 60);
+    const recent = repository.listRecentEvents(id, 12);
     const pendingInteractions = pendingInteractionSnapshot(id);
     return {
       data: thread,
       events: recent.events,
-      conversationEvents: repository.listRecentConversationEvents(id, 20),
+      conversationEvents: repository.listRecentConversationEvents(id, 4).filter(e=>!recent.events.some(next=>next.id===e.id)),
       eventCursor: recent.highWater,
       historyTruncated: recent.historyTruncated,
       oldestEventId: recent.oldestEventId,
@@ -4608,7 +4666,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
     return {
       data,
       events: recent.events,
-      conversationEvents: repository.listRecentConversationEvents(id),
+      conversationEvents: repository.listRecentConversationEvents(id).filter(e=>!recent.events.some(next=>next.id===e.id)),
       eventCursor: recent.highWater,
       historyTruncated: recent.historyTruncated,
       oldestEventId: recent.oldestEventId,

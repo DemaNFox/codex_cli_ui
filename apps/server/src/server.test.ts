@@ -325,6 +325,10 @@ class FakeAppServer implements AppServerClient {
       throw error;
     }
     const values = params as Record<string, unknown>;
+    if(method==='thread/fork'){
+      const out=await this.request('thread/start',params) as Record<string,unknown>;
+      return {...out,sandbox:{type:'readOnly',networkAccess:false},approvalPolicy:values.approvalPolicy,approvalsReviewer:values.approvalsReviewer};
+    }
     if (method === 'thread/start') {
       this.signalThreadStart?.();
       this.signalThreadStart = null;
@@ -1545,6 +1549,22 @@ describe('Codex routes', () => {
     expect(repository.listThreads(project.id, false)).toHaveLength(1);
   });
 
+  it('forks a scoped side chat once and never starts a parent turn',async()=>{
+    const {app,appServer,projectPath}=await fixture();
+    const {headers}=await login(app);
+    const project=await createProject(app,projectPath,headers);
+    const id=await createThread(app,project.id,headers);
+    const url='/api/threads/'+id+'/side';
+    const key=randomUUID();
+    const fork=()=>app.inject({url,method:'POST',headers,payload:{key}});
+    expect((await app.inject({url,method:'POST',headers,payload:{key,cwd:'/tmp'}})).statusCode).toBe(400);
+    const response=await fork();
+    expect(response.statusCode,response.body).toBe(201);
+    expect((await fork()).json()).toEqual(response.json());
+    expect((await app.inject({url,headers})).json()).toMatchObject({data:[{projectId:project.id}]});
+    expect(appServer.requests.filter(x=>x.method==='thread/fork')).toMatchObject([{params:{threadId:id,sandbox:'read-only',excludeTurns:true}}]);
+    expect(appServer.requests.filter(x=>x.method==='turn/start')).toHaveLength(0);
+  });
   it('serializes goals and hands the project to a PC without replaying work', async () => {
     const { app, appServer, projectPath } = await fixture();
     const { headers } = await login(app);

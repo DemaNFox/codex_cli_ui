@@ -20,6 +20,7 @@ REQUIRED_REQUESTS = {
     "model/list",
     "skills/list",
     "thread/start",
+    "thread/fork",
     "thread/resume",
     "thread/read",
     "thread/turns/list",
