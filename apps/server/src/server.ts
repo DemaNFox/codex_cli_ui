@@ -62,6 +62,7 @@ import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { Readable } from 'node:stream';
 import { z } from 'zod';
+import { TaskJournal, taskChange, readGoal, changeGoal } from './task-journal.js';
 import { ChatScheduleStore } from './schedules.js';
 import { ScheduleToolSocket, type ScheduleToolRequest } from './schedule-tool-socket.js';
 
@@ -1128,6 +1129,8 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
       address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1',
   });
   const auth = new AuthService(config, repository);
+  const tasks = new TaskJournal(repository);
+  const changingTasks = new Set<string>();
   const schedules = new ChatScheduleStore(repository.database);
   let scheduleTimer: NodeJS.Timeout | null = null;
   let lastScheduleError: string | null = null;
@@ -2811,6 +2814,24 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
   };
 
   const onAppServerMessage = (message: AppServerInbound): void => {
+    if (message.id === undefined && message.method === 'thread/goal/updated') {
+      const event = z
+        .object({
+          threadId: z.string(),
+          goal: z.object({ threadId: z.string(), status: z.literal('complete') }),
+        })
+        .safeParse(message.params);
+      if (event.success && event.data.threadId === event.data.goal.threadId) {
+        const id = event.data.threadId,
+          thread = repository.getThread(id);
+        if (thread && !changingTasks.has(thread.projectId)) {
+          const holder = tasks.lock(thread.projectId);
+          if (holder?.owner === 'server' && holder.threadId === id)
+            tasks.release(thread.projectId, id);
+        }
+      }
+      return;
+    }
     if (message.id === undefined && message.method === 'account/login/completed') {
       const completed = accountLoginCompletedSchema.safeParse(message.params);
       if (!completed.success || completed.data.loginId == null) return;
@@ -3809,7 +3830,219 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
     }
   });
 
-  const requireProjectWorkAllowed = <T extends { archived: boolean }>(project: T): T => {
+  const requireExecutionOwner = (projectId: string, threadId: string) => {
+    const lock = tasks.lock(projectId);
+    if (
+      changingTasks.has(projectId) ||
+      (lock && (lock.owner !== 'server' || lock.threadId !== threadId))
+    )
+      throw new HttpError(409, 'PROJECT_IN_USE');
+  };
+  app.get('/api/threads/:id/task', async (request) => {
+    auth.authenticate(request);
+    const id = parseId(request),
+      thread = repository.getThread(id);
+    if (!thread) throw new HttpError(404, 'THREAD_NOT_FOUND');
+    const project = repository.getProject(thread.projectId);
+    if (!project) throw new HttpError(404, 'THREAD_PROJECT_MISSING');
+    await canonicalProjectPath(pathPolicy, project);
+    const native = await readGoal(appServer, id);
+    const journal = tasks.snapshot(id);
+    return {
+      data: {
+        ...journal,
+        goal: native,
+        lock: tasks.lock(project.id) ?? null,
+        project: project.name,
+        threadId: id,
+      },
+    };
+  });
+
+  app.post('/api/threads/:id/task', async (request) => {
+    csrfGuard(auth, request);
+    const id = parseId(request),
+      input = taskChange.parse(request.body),
+      thread = repository.getThread(id);
+    if (!thread || thread.archived) throw new HttpError(404, 'THREAD_NOT_FOUND');
+    const project = repository.getProject(thread.projectId);
+    if (!project || project.archived) throw new HttpError(409, 'PROJECT_ARCHIVED');
+    const op = 'task:' + id,
+      hash = requestHash(input);
+    const reserved = repository.reserveIdempotent(op, input.idempotencyKey, hash);
+    if (!reserved.reserved) {
+      if (reserved.record.requestHash !== hash) throw new HttpError(409, 'IDEMPOTENCY_CONFLICT');
+      if (reserved.record.state === 'completed') return reserved.record.response;
+      throw new HttpError(409, 'TASK_CHECK_REQUIRED');
+    }
+    const pid = project.id;
+    if (changingTasks.has(pid)) {
+      repository.releasePendingIdempotent(op, input.idempotencyKey, hash);
+      throw new HttpError(409, 'TASK_BUSY');
+    }
+    changingTasks.add(pid);
+    let issued = false;
+    let pending = false;
+    try {
+      const state = tasks.snapshot(id),
+        lock = tasks.lock(pid),
+        action = input.action;
+      if (input.revision !== state.revision) throw new HttpError(409, 'TASK_REVISION_CHANGED');
+      if (lock && lock.threadId !== id) throw new HttpError(409, 'PROJECT_IN_USE');
+      if (
+        (state.owner === 'pc') !==
+        (action === 'return' || (action === 'note' && state.owner === 'pc'))
+      )
+        throw new HttpError(409, 'TASK_OWNER_CHANGED');
+      if (['checkout', 'return', 'note'].includes(action) && !input.note)
+        throw new HttpError(400, 'CHECKPOINT_REQUIRED');
+      if (upgradeDrainRequested() || codexUpdateInterlocked || accountLoginInterlocked)
+        throw new HttpError(503, 'SERVICE_DRAINING');
+      const starting = action === 'create' || action === 'resume';
+      const idle = () => {
+        if (
+          projectHasActiveWork(pid) ||
+          schedules.isThreadBlocked(id) ||
+          schedules.getForThread(id)?.state === 'active' ||
+          treeBusyThreads.has(id) ||
+          unreconciledInterruptedTurns.size > 0
+        )
+          throw new HttpError(409, 'TASK_NOT_IDLE');
+      };
+      if (starting || action === 'checkout' || action === 'return' || action === 'clear') idle();
+      const cwd = await canonicalProjectPath(pathPolicy, project);
+      if (starting) {
+        if (lock?.owner === 'checking') throw new HttpError(409, 'TASK_CHECK_REQUIRED');
+        if (rateLimitRecoveryInterlocked || repository.hasUnknownQueuedTurn(id))
+          throw new HttpError(409, 'TASK_NOT_IDLE');
+        await requireCodexConnected();
+        await enforceIncludedUsageOnly(project.defaultModel);
+        idle();
+        beginPendingTurnStart(id);
+        pending = true;
+        const capacity = dependencies.resourceBroker ? await brokerSnapshot() : null;
+        const limit = capacity
+          ? (repository.getResourceLimits().desired.maxParallelAgents ??
+            autoParallelAgents(capacity))
+          : config.maxConcurrentTurns;
+        if (
+          activeRootCount() + pendingTurnStarts + repository.countActiveSubagents() > limit ||
+          (capacity &&
+            (!hasMemoryHeadroom(capacity) || repository.getResourceLimits().state !== 'applied'))
+        )
+          throw new HttpError(429, 'RESOURCE_CAPACITY_EXHAUSTED');
+        const preset = action === 'create' ? (input.profile ?? 'read-only') : state.profile;
+        if (preset === 'workspace-write' && project.defaultPermissionPreset === 'read-only')
+          throw new HttpError(403, 'PROJECT_READ_ONLY');
+        if (action === 'create') {
+          // Persist a paused goal before unloading. Empty native threads have no rollout yet.
+          await changeGoal(appServer, id, input, () => {
+            issued = true;
+          });
+        }
+        if ((await readGoal(appServer, id))?.status === 'active')
+          throw new HttpError(409, 'GOAL_STATE_CHANGED');
+        loadedThreadGenerations.delete(id);
+        z.object({ status: z.enum(['unsubscribed', 'notSubscribed', 'notLoaded']) }).parse(
+          await appServer.request('thread/unsubscribe', { threadId: id }),
+        );
+        const resumed = threadResponseSchema.parse(
+          await appServer.request(
+            'thread/resume',
+            resumeThreadParams({
+              threadId: id,
+              cwd,
+              permissionPreset: preset,
+              approvalPolicy: 'on-request',
+              model: project.defaultModel,
+              reasoningEffort: project.defaultReasoningEffort,
+              executionAgentLimit: limit,
+            }),
+          ),
+        );
+        if (
+          resumed.thread.cwd !== cwd ||
+          resumed.thread.id !== id ||
+          resumed.approvalPolicy !== 'on-request' ||
+          resumed.approvalsReviewer !== 'user' ||
+          !z
+            .object({
+              type: z.literal(preset === 'read-only' ? 'readOnly' : 'workspaceWrite'),
+              networkAccess: z.literal(false),
+              writableRoots: z.array(z.literal(cwd)).optional(),
+            })
+            .safeParse(resumed.sandbox).success ||
+          statusType(resumed.thread.status) === 'active'
+        )
+          throw new HttpError(409, 'TASK_NOT_IDLE');
+        loadedThreadGenerations.set(id, appServer.generation);
+      }
+      if (action === 'reconcile') {
+        idle();
+        if (!lock || lock.owner === 'pc' || (await readGoal(appServer, id))?.status === 'active')
+          throw new HttpError(409, 'PAUSE_GOAL_FIRST');
+        idle();
+      }
+      if (action === 'checkout' || action === 'return') {
+        const g = await readGoal(appServer, id);
+        if (g?.status === 'active') throw new HttpError(409, 'PAUSE_GOAL_FIRST');
+        idle();
+      } else if (action !== 'note' && action !== 'reconcile') {
+        await changeGoal(
+          appServer,
+          id,
+          action === 'create' ? { ...input, action: 'resume' } : input,
+          () => {
+            if (starting) {
+              if (
+                upgradeDrainRequested() ||
+                codexUpdateInterlocked ||
+                accountLoginInterlocked ||
+                rateLimitRecoveryInterlocked ||
+                schedules.isThreadBlocked(id) ||
+                repository.getThread(id)?.archived !== false ||
+                repository.getProject(pid)?.archived !== false
+              )
+                throw new HttpError(409, 'TASK_NOT_IDLE');
+              tasks.hold(pid, id, 'checking');
+            }
+            issued = true;
+          },
+        );
+      }
+      repository.database.exec('BEGIN IMMEDIATE');
+      try {
+        if (action === 'checkout') tasks.hold(pid, id, 'pc');
+        else if (starting) tasks.hold(pid, id, 'server');
+        else if (action !== 'note') tasks.release(pid, id);
+        tasks.append(pid, id, input);
+        repository.database.exec('COMMIT');
+      } catch (error) {
+        repository.database.exec('ROLLBACK');
+        throw error;
+      }
+      const result = { data: { revision: tasks.snapshot(id).revision } };
+      repository.completeIdempotent(op, input.idempotencyKey, hash, result);
+      repository.audit('task.' + action, 'succeeded', {
+        threadId: id,
+        revision: result.data.revision,
+      });
+      return result;
+    } catch (e) {
+      if (issued) repository.markIdempotentUnknown(op, input.idempotencyKey, hash);
+      else repository.releasePendingIdempotent(op, input.idempotencyKey, hash);
+      throw e;
+    } finally {
+      if (pending) endPendingTurnStart(id);
+      changingTasks.delete(pid);
+    }
+  });
+
+  const requireProjectWorkAllowed = <T extends { archived: boolean; id: string }>(
+    project: T,
+  ): T => {
+    if (tasks.lock(project.id) || changingTasks.has(project.id))
+      throw new HttpError(409, 'PROJECT_IN_USE');
     if (project.archived) throw new HttpError(409, 'PROJECT_ARCHIVED');
     return project;
   };
@@ -3895,7 +4128,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
     const project = repository.getProject(id);
     if (!project) throw new HttpError(404, 'PROJECT_NOT_FOUND');
     const action = archived ? 'project.archive' : 'project.unarchive';
-    if (archived && projectHasActiveWork(id)) {
+    if (archived && (tasks.lock(id) || changingTasks.has(id) || projectHasActiveWork(id))) {
       repository.audit(action, 'rejected', { projectId: id, reason: 'active_work' });
       throw new HttpError(409, 'PROJECT_HAS_ACTIVE_WORK');
     }
@@ -4328,6 +4561,8 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
     const id = parseId(request);
     const thread = repository.getThread(id);
     if (!thread) throw new HttpError(404, 'THREAD_NOT_FOUND');
+    if (archived && (tasks.lock(thread.projectId) || changingTasks.has(thread.projectId)))
+      throw new HttpError(409, 'PROJECT_IN_USE');
     if (archived && repository.hasOutstandingQueuedTurns(id))
       throw new HttpError(409, 'QUEUED_TURNS_PENDING');
     if (thread.archived !== archived) {
@@ -4742,7 +4977,14 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
 
   const queuedThreadIsEligible = (record: QueuedTurnRecord): boolean => {
     const thread = repository.getThread(record.threadId);
-    if (!thread || thread.archived || record.blocked) return false;
+    if (
+      !thread ||
+      thread.archived ||
+      record.blocked ||
+      changingTasks.has(thread.projectId) ||
+      tasks.lock(thread.projectId)
+    )
+      return false;
     return (
       !repository.hasUnknownQueuedTurn(record.threadId) &&
       activeTurnIdForThread(record.threadId) === null &&
@@ -4884,6 +5126,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
       await enforceIncludedUsageOnly(claimed.request.model ?? project.defaultModel);
       if (!repository.setQueuedTurnAccountFingerprint(claimed.id, resetAccountFingerprint))
         return 'wait';
+      requireExecutionOwner(project.id, thread.id);
       turnStartIssued = true;
       const turnStartIssuedAtMono = performance.now();
       const result = turnResponseSchema.parse(
@@ -5130,6 +5373,8 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
           continue;
         }
         if (
+          tasks.lock(project.id) ||
+          changingTasks.has(project.id) ||
           thread.status === 'active' ||
           thread.activeTurnId ||
           activeTurnIdForThread(thread.id) ||
@@ -6142,6 +6387,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
         return reply.code(202).send(response);
       }
       await enforceIncludedUsageOnly(input.model ?? project.defaultModel);
+      requireExecutionOwner(project.id, id);
       turnStartIssued = true;
       const turnStartIssuedAtMono = performance.now();
       result = turnResponseSchema.parse(

@@ -3179,3 +3179,23 @@ button:disabled {
 .chat-schedule-error {
   color: #ff9b9b;
 }
+
+.chat-schedule:has(.task-panel) {
+  max-height: 50dvh;
+  overflow: auto;
+}
+.task-panel {
+  overflow-wrap: anywhere;
+}
+.task-panel p {
+  white-space: pre-wrap;
+  margin: 0;
+}
+.task-panel .chat-schedule-actions {
+  align-items: end;
+}
+.task-panel select {
+  color: inherit;
+  background: var(--surface, #20262c);
+  padding: 0.45rem;
+}

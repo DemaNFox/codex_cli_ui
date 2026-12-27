@@ -6,7 +6,9 @@
     "react-best-practices",
     "security-threat-model",
     "systematic-debugging",
-    "webapp-testing"
+    "webapp-testing",
+    "goal-progress-guard",
+    "project-handoff"
   ],
   "bundle_manifest": "bundle.manifest.json",
   "install_subdirectory": "skills"

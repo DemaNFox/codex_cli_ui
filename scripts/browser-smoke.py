@@ -94,6 +94,7 @@ def main() -> int:
         "warning": None,
     }
 
+    task = dict(threadId="t1", project="Test", revision=0, entries=[], owner="server", goal=None)
     def api(route: Route) -> None:
         nonlocal signed_in, archived, thread_name, resolved_user_input, resolved_permission
         nonlocal active_turn_attachment_uploaded, active_turn_steer
@@ -123,7 +124,20 @@ def main() -> int:
         ):
             continuation_source_mutations.append(f"{request.method} {path}")
 
-        if path == "/api/auth/session":
+        if path == "/api/threads/t1/task":
+            if request.method == "POST":
+                data = request.post_data_json
+                assert data["revision"] == task["revision"]
+                task["revision"] += 1
+                if data["action"] == "create":
+                    task["goal"] = dict(objective=data["objective"], status="active", tokensUsed=0, timeUsedSeconds=1)
+                if data["action"] == "pause":
+                    task["goal"]["status"] = "paused"
+                if data["action"] in ("checkout", "return"):
+                    task["owner"] = "pc" if data["action"] == "checkout" else "server"
+                    task["entries"].insert(0, dict(id=task["revision"], action=data["action"], note=data["note"], at="2026-12-27T12:00:00Z"))
+            payload(route, 200, {"data": task})
+        elif path == "/api/auth/session":
             if not signed_in:
                 payload(route, 401, {"error": {"message": "Требуется вход"}})
             else:
@@ -1461,6 +1475,25 @@ def main() -> int:
         page.get_by_role("heading", name="Фоновая задача").wait_for()
         page.goto(f"{BASE_URL}/?threadId=t1", wait_until="domcontentloaded")
         page.get_by_role("heading", name="Переносимый чат").wait_for()
+        if os.environ.get("CODEX_WEB_TASK_ONLY") == "1":
+            page.set_default_timeout(5000)
+            page.get_by_text("Цель и передача", exact=False).first.click()
+            page.get_by_label("Цель и условия завершения").fill("Проверить историю")
+            page.get_by_role("button", name="Запустить цель").click()
+            page.get_by_role("button", name="Приостановить", exact=True).click()
+            page.get_by_label("Запись для продолжения").fill("Проверено")
+            page.get_by_role("button", name="Передать на ПК").click()
+            page.get_by_text("Скачать контекст").wait_for()
+            page.set_viewport_size({"width":390,"height":700})
+            page.get_by_label("Запись для продолжения").fill("Результат с ПК")
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.get_by_role("button", name="Вернуть серверу").click()
+            page.get_by_role("button", name="В черновик чата").click()
+            assert "Результат с ПК" in page.get_by_label("Сообщение Codex").input_value()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            browser.close()
+            print("goal, pause and desktop handoff passed")
+            return
         if os.environ.get("CODEX_WEB_CONVERSATION_SPINE_ONLY") == "1":
             for _ in range(2):
                 page.get_by_text("Старая задача после обновления страницы", exact=True).wait_for()

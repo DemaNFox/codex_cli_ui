@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   capabilitySchema,
   type Attachment,
@@ -55,6 +56,7 @@ class FakeAppServer implements AppServerClient {
   private readonly listeners = new Set<(message: AppServerInbound) => void>();
   private readonly lifecycleListeners = new Set<(event: AppServerLifecycleEvent) => void>();
   private threadCounter = 0;
+  private goals = new Map<string, Record<string, unknown>>();
   private turnCounter = 0;
   private readonly threads = new Map<string, Record<string, unknown>>();
   private listPageSize = Number.POSITIVE_INFINITY;
@@ -401,10 +403,39 @@ class FakeAppServer implements AppServerClient {
         nextCursor: end < descending.length ? String(end) : null,
       };
     }
+    if (method === 'thread/unsubscribe') return { status: 'unsubscribed' };
     if (method === 'thread/resume') {
       const thread = this.threads.get(String(values.threadId));
       this.unloadedThreadIds.delete(String(values.threadId));
-      return { thread, model: thread?.model ?? 'gpt-test', instructionSources: [] };
+      return {
+        thread,
+        model: thread?.model ?? 'gpt-test',
+        instructionSources: [],
+        approvalPolicy: 'on-request',
+        approvalsReviewer: 'user',
+        sandbox: {
+          type: values.sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite',
+          networkAccess: false,
+        },
+      };
+    }
+    if (method === 'thread/goal/get')
+      return { goal: this.goals.get(String(values.threadId)) ?? null };
+    if (method === 'thread/goal/clear')
+      return { cleared: this.goals.delete(String(values.threadId)) };
+    if (method === 'thread/goal/set') {
+      const id = String(values.threadId);
+      const goal = {
+        threadId: id,
+        objective: values.objective ?? this.goals.get(id)?.objective,
+        status: values.status,
+        tokensUsed: 0,
+        timeUsedSeconds: 0,
+        createdAt: 1,
+        updatedAt: 2,
+      };
+      this.goals.set(id, goal);
+      return { goal };
     }
     if (method === 'thread/name/set') {
       const thread = this.threads.get(String(values.threadId));
@@ -1376,6 +1407,85 @@ describe('security and repository boundary', () => {
 });
 
 describe('Codex routes', () => {
+  it('refuses a mismatched native sandbox before activating a goal', async () => {
+    const { app, appServer, projectPath } = await fixture();
+    const { headers } = await login(app);
+    const project = await createProject(app, projectPath, headers);
+    const id = await createThread(app, project.id, headers);
+    const orig = appServer.request.bind(appServer);
+    appServer.request = async (method, params) => {
+      const x = await orig(method, params);
+      return method === 'thread/resume'
+        ? { ...(x as object), sandbox: { type: 'dangerFullAccess' } }
+        : x;
+    };
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/threads/' + id + '/task',
+      headers,
+      payload: { action: 'create', revision: 0, objective: 'Check', idempotencyKey: randomUUID() },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(
+      appServer.requests.filter((r) => r.method === 'thread/goal/set').map((r) => r.params),
+    ).toMatchObject([{ status: 'paused' }]);
+  });
+
+  it('serializes goals and hands the project to a PC without replaying work', async () => {
+    const { app, appServer, projectPath } = await fixture();
+    const { headers } = await login(app);
+    const project = await createProject(app, projectPath, headers);
+    const id = await createThread(app, project.id, headers),
+      peer = await createThread(app, project.id, headers);
+    const url = '/api/threads/' + id + '/task';
+    const post = (action: string, revision: number, key = randomUUID(), extra = {}) =>
+      app.inject({
+        method: 'POST',
+        url,
+        headers,
+        payload: { action, revision, idempotencyKey: key, ...extra },
+      });
+    expect((await app.inject({ method: 'POST', url, payload: {} })).statusCode).toBe(401);
+    expect(
+      (await app.inject({ method: 'GET', url, headers })).json<{ data: { goal: unknown } }>().data
+        .goal,
+    ).toBeNull();
+    const key = randomUUID(),
+      body = { objective: 'Check test status', profile: 'read-only' };
+    const start = await post('create', 0, key, body);
+    expect(start.statusCode, start.body).toBe(200);
+    expect((await post('create', 0, key, body)).body).toBe(start.body);
+    expect(appServer.requests.filter((r) => r.method === 'thread/goal/set')).toHaveLength(2);
+    expect((await post('checkout', 1, randomUUID(), { note: 'busy' })).statusCode).toBe(409);
+    expect((await post('pause', 1)).statusCode).toBe(200);
+    expect((await post('checkout', 2, randomUUID(), { note: 'committed' })).statusCode).toBe(200);
+    expect((await post('resume', 3)).statusCode).toBe(409);
+    for (const t of [id, peer])
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: '/api/threads/' + t + '/turns',
+            headers,
+            payload: { text: 'prevent duplicate', idempotencyKey: randomUUID() },
+          })
+        ).statusCode,
+      ).toBe(409);
+    expect((await post('return', 2, randomUUID(), { note: 'stale' })).statusCode).toBe(409);
+    expect((await post('return', 3, randomUUID(), { note: 'PC done' })).statusCode).toBe(200);
+    expect((await post('resume', 4)).statusCode).toBe(200);
+    expect((await post('pause', 5)).statusCode).toBe(200);
+    expect((await post('clear', 6)).statusCode).toBe(200);
+    expect(
+      (await app.inject({ method: 'GET', url, headers })).json<{ data: unknown }>().data,
+    ).toMatchObject({
+      revision: 7,
+      goal: null,
+      lock: null,
+      owner: 'server',
+    });
+  });
+
   it('persists a schedule, starts sequential turns in one chat, and stops future runs', async () => {
     const { app, appServer, projectPath, repository } = await fixture();
     const session = await login(app);

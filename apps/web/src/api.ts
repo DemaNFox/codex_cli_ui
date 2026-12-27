@@ -25,6 +25,22 @@ import type {
   TurnNavigationEntry,
 } from '@codex-web/contracts';
 
+export type TaskState = {
+  threadId: string;
+  project: string;
+  revision: number;
+  owner: 'pc' | 'server';
+  profile: string;
+  lock: { threadId: string; owner: string } | null;
+  goal: null | {
+    objective: string;
+    status: string;
+    tokensUsed: number;
+    tokenBudget?: number | null;
+    timeUsedSeconds: number;
+  };
+  entries: { id: number; note: string; action: string; at: string; owner: string }[];
+};
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string | null;
@@ -539,6 +555,10 @@ export const api = {
         `/api/threads/${encodeURIComponent(threadId)}/queued-turns`,
       ),
     ),
+  task: (id: string) =>
+    request<{ data: TaskState }>(`/api/threads/${encodeURIComponent(id)}/task`).then((r) => r.data),
+  changeTask: (csrfToken: string, id: string, body: Record<string, unknown>) =>
+    request(`/api/threads/${encodeURIComponent(id)}/task`, { method: 'POST', csrfToken, body }),
   chatSchedule: (threadId: string) =>
     request<ChatScheduleSnapshot | { data: ChatScheduleSnapshot }>(
       `/api/threads/${encodeURIComponent(threadId)}/schedule`,

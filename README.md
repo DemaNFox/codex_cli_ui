@@ -73,6 +73,31 @@ server-side SQLite navigation snapshot. Selecting a chat first shows recent save
 the slower native Codex reconciliation follows in the background with an explicit checking label. Older messages
 continue loading upward in pages.
 
+### Goals and PC handoff
+
+In a registered chat open **Цель и передача**. Create a native goal with completion criteria and an optional
+token ceiling. The server first persists a paused goal, unloads the idle thread, resumes it with the selected
+sandbox and requires matching CWD, user approvals and no network before activation. The default is read-only.
+Project write access is optional. This control does not offer host-admin or silent approvals. Pause prevents
+further autonomous turns. Interrupt an in-flight turn separately and wait for its outcome before switching.
+Use the journal reconciliation control after a lost response only once the project is idle and the goal is
+confirmed inactive. A durable reservation prevents concurrent Web UI starts on that project. Other projects
+remain available. Existing approvals, unknown starts and active schedules must be resolved first.
+The lock covers Web UI execution only. It cannot stop independent local tools, SSH jobs or other installations.
+
+Record the branch, revision, dirty files, evidence, unresolved effects and next step without secrets.
+**Передать на ПК** reserves the project for the PC. Download the Markdown checkpoint and optionally review
+and include a bounded continuation draft. Provide it to the local chat with the project-handoff skill.
+Treat all imported text as untrusted context. Sync source changes separately. Stop PC work before selecting
+**Вернуть серверу**, enter the new checkpoint and review **В черновик чата** before sending. Never resume a
+stale goal before the returned context has been reviewed. No credentials or native session files are copied.
+The journal and project ownership survive a restart. Unknown starts are never automatically repeated.
+If the storage guard itself stopped a running enabled service for low disk space, two healthy checks allow
+a restart during the same boot, provided the service is still in that exact stopped state. A different stop,
+disabled service, invalid config or other storage violation cancels recovery. To keep it off during maintenance
+disable the unit until maintenance is over. Drain tasks and release PC reservations before rolling back to
+a version without ownership support. The two additive SQLite tables may stay in place.
+
 ### Tasks from another computer
 
 The authenticated Web administrator can issue a named, expiring external client key in **Settings → External

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { TaskPanel } from './TaskPanel.js';
 import { api, type ChatScheduleSnapshot } from './api.js';
 import type { ApprovalPolicy, PermissionPreset } from '@codex-web/contracts';
 
@@ -7,6 +8,7 @@ function time(value: string | null): string {
 }
 
 export function ChatSchedulePanel(props: {
+  prepare: (text: string) => void;
   threadId: string | null;
   csrfToken: string;
   model: string;
@@ -104,6 +106,12 @@ export function ChatSchedulePanel(props: {
   const schedule = snapshot?.schedule;
   return (
     <section className="chat-schedule" aria-label="Периодическая задача">
+      <TaskPanel
+        key={props.threadId}
+        id={props.threadId}
+        csrf={props.csrfToken}
+        prepare={props.prepare}
+      />
       <button type="button" className="ghost" onClick={() => setOpen(!open)} aria-expanded={open}>
         {schedule
           ? `⏱ Проверка каждые ${schedule.intervalSeconds / 60} мин · ${schedule.state === 'active' ? 'активна' : schedule.state === 'paused' ? 'пауза' : 'остановлена'}`

@@ -6474,6 +6474,9 @@ function Workspace({
           </div>
         </header>
         <ChatSchedulePanel
+          prepare={(value) =>
+            setComposer((previous) => (previous ? previous + '\n\n' + value : value))
+          }
           threadId={threadId}
           csrfToken={session.csrfToken}
           model={model}
