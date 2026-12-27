@@ -113,6 +113,19 @@ disabled service, invalid config or other storage violation cancels recovery. To
 disable the unit until maintenance is over. Drain tasks and release PC reservations before rolling back to
 a version without ownership support. The two additive SQLite tables may stay in place.
 
+### Trusted Desktop transfers
+
+Desktop uses workspace-write or read-only with on-request by default. On a dedicated host-admin installation
+the operator can pin one trusted handoff-only client in the API service environment. Set
+`CODEX_WEB_TRUSTED_DESKTOP` to a JSON object containing `clientId` (credential UUID, never the bearer),
+`projectId`, `cwd` (exact canonical path) and `account` (saved ChatGPT account fingerprint).
+Treat this client like a host administrator. Only transfers originating from this client for this project
+and account can use the owner's saved Full access and Never combination. Read-only projects cannot opt in.
+The API checks the binding at turn dispatch for both first push and return. Revoking the credential or
+changing the preferences prevents subsequent elevation. Remove the environment entry and restart while idle
+to disable the grant. Goal profile and dispatched turn settings are separate. Check `execution` in Desktop
+status for the active turn. Existing turns retain the permissions with which they started.
+
 ### Project Logger and automatic updates
 
 Use `$project-logger status` for evidence, `$project-logger server` to continue on Web UI, and

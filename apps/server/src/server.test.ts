@@ -1532,6 +1532,91 @@ describe('Codex routes', () => {
       (await app.inject({ url: url + '?after=0&revision=' + revision, headers })).statusCode,
     ).toBe(409);
   });
+  it.each(['trusted', 'account', 'client', 'project', 'cwd', 'settings', 'restricted'])(
+    'scopes Desktop dispatch to operator binding: %s',
+    async (mode) => {
+      const { app, repository, projectPath, config, appServer } = await fixture();
+      const project = await createProject(app, projectPath, (await login(app)).headers);
+      const issued = new AuthService(config, repository).issueClientToken(
+        'owner',
+        ['handoff'],
+        new Date(Date.now() + 60000).toISOString(),
+      );
+      const headers = { authorization: 'Bearer ' + issued.token };
+      const account = createHash('sha256').update('private-account-id').digest('hex');
+      Object.assign(config, {
+        runnerMode: mode === 'restricted' ? 'restricted' : 'host-admin',
+        trustedDesktop: {
+          clientId: mode === 'client' ? randomUUID() : issued.record.id,
+          projectId: mode === 'project' ? randomUUID() : project.id,
+          cwd: mode === 'cwd' ? projectPath + '-other' : projectPath,
+          account: mode === 'account' ? 'b'.repeat(64) : account,
+        },
+      });
+      repository.setRuntimePreferences({
+        permissionPreset: 'full-access',
+        approvalPolicy: mode === 'settings' ? 'on-request' : 'never',
+        model: null,
+        reasoningEffort: null,
+      });
+      const payload = { projectId: project.id, requestId: randomUUID(), context: 'checkpoint' };
+      const first = await app.inject({ url: '/api/desktop', method: 'POST', headers, payload });
+      expect(first.statusCode).toBe(202);
+      const id = first.json<{ data: { threadId: string } }>().data.threadId;
+      const starts = () => appServer.requests.filter((r) => r.method === 'turn/start');
+      await vi.waitFor(() => expect(starts()).toHaveLength(1));
+      const full = mode === 'trusted';
+      expect(starts()[0]?.params).toMatchObject({
+        approvalPolicy: full ? 'never' : 'on-request',
+        sandboxPolicy: { type: full ? 'dangerFullAccess' : 'workspaceWrite' },
+      });
+      const url = '/api/desktop/' + id;
+      const status = await app.inject({ url, headers });
+      expect(status.json()).toMatchObject({
+        data: {
+          execution: {
+            permissionPreset: full ? 'full-access' : 'workspace-write',
+            approvalPolicy: full ? 'never' : 'on-request',
+          },
+        },
+      });
+      if (!full) return;
+      appServer.setThreadStatus(id, 'idle');
+      appServer.emit({
+        method: 'turn/completed',
+        params: { threadId: id, turn: { id: 'turn-1', status: 'completed' } },
+      });
+      const change = (action: string, revision: number) =>
+        app.inject({
+          url,
+          headers,
+          method: 'POST',
+          payload: {
+            action,
+            revision,
+            idempotencyKey: randomUUID(),
+            note: 'progress',
+            ...(action === 'return' ? { context: 'continue' } : {}),
+          },
+        });
+      const out = await change(
+        'checkout',
+        status.json<{ data: { revision: number } }>().data.revision,
+      );
+      expect(out.statusCode).toBe(200);
+      expect(
+        (await change('return', out.json<{ data: { revision: number } }>().data.revision))
+          .statusCode,
+      ).toBe(200);
+      await vi.waitFor(() => expect(starts()).toHaveLength(2));
+      expect(starts()[1]?.params).toMatchObject({
+        threadId: id,
+        approvalPolicy: 'never',
+        sandboxPolicy: { type: 'dangerFullAccess' },
+      });
+    },
+  );
+
   it('deduplicates a new Desktop chat', async () => {
     const { app, repository, projectPath, config } = await fixture();
     const project = await createProject(app, projectPath, (await login(app)).headers);

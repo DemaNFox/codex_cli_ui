@@ -1,7 +1,16 @@
 import { z } from 'zod';
 import path from 'node:path';
 
+const desktopBinding = z
+  .object({
+    clientId: z.string().uuid(),
+    projectId: z.string().uuid(),
+    cwd: z.string().min(1),
+    account: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict();
 const envSchema = z.object({
+  CODEX_WEB_TRUSTED_DESKTOP: z.string().optional(),
   CODEX_WEB_HOST: z.string().default('127.0.0.1'),
   CODEX_WEB_PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
   CODEX_WEB_DATABASE_PATH: z.string().min(1).default('data/codex-web.sqlite3'),
@@ -79,6 +88,7 @@ const envSchema = z.object({
 });
 
 export interface ServerConfig {
+  readonly trustedDesktop?: z.infer<typeof desktopBinding>;
   readonly host: string;
   readonly port: number;
   readonly databasePath: string;
@@ -136,6 +146,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     );
 
   return {
+    ...(parsed.CODEX_WEB_TRUSTED_DESKTOP
+      ? { trustedDesktop: desktopBinding.parse(JSON.parse(parsed.CODEX_WEB_TRUSTED_DESKTOP)) }
+      : {}),
     host: parsed.CODEX_WEB_HOST,
     port: parsed.CODEX_WEB_PORT,
     databasePath: parsed.CODEX_WEB_DATABASE_PATH,

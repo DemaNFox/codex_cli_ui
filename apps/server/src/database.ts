@@ -145,6 +145,7 @@ interface AttachmentRow {
 }
 
 interface QueuedTurnRow {
+  desktop_client_id: string | null;
   id: number;
   thread_id: string;
   idempotency_key: string;
@@ -271,6 +272,7 @@ export interface AttachmentFileDeletionRecord {
 }
 
 export interface QueuedTurnRecord {
+  desktopClientId: string | null;
   id: number;
   threadId: string;
   idempotencyKey: string;
@@ -331,6 +333,7 @@ function queuedTurnFromRow(row: QueuedTurnRow): QueuedTurnRecord {
     idempotencyKey: row.idempotency_key,
     requestHash: row.request_hash,
     request: JSON.parse(row.request_json) as StartTurnRequest,
+    desktopClientId: row.desktop_client_id,
     claimToken: row.claim_token,
     status: row.status,
     errorCode: row.error_code,
@@ -827,6 +830,8 @@ export class SqliteRepository {
       this.database.exec(
         "ALTER TABLE queued_turns ADD COLUMN source TEXT NOT NULL DEFAULT 'user' CHECK(source IN ('user','rate-limit-continuation'))",
       );
+    if (!columns.some((column) => column.name === 'desktop_client_id'))
+      this.database.exec('ALTER TABLE queued_turns ADD COLUMN desktop_client_id TEXT');
     if (!columns.some((column) => column.name === 'origin_turn_id'))
       this.database.exec('ALTER TABLE queued_turns ADD COLUMN origin_turn_id TEXT');
     if (!columns.some((column) => column.name === 'account_fingerprint'))
@@ -2583,6 +2588,26 @@ export class SqliteRepository {
       .run(turnId, threadId, JSON.stringify(request), accountFingerprint, new Date().toISOString());
   }
 
+  activeExecution(threadId: string) {
+    const row = this.database
+      .prepare(
+        `SELECT i.turn_id, json_extract(i.request_json,'$.permissionPreset') AS permissionPreset,
+    json_extract(i.request_json,'$.approvalPolicy') AS approvalPolicy FROM turn_execution_intents i JOIN threads t ON t.id=i.thread_id AND t.active_turn_id=i.turn_id WHERE t.id=?`,
+      )
+      .get(threadId);
+    if (!row) return null;
+    const elevated = this.database
+      .prepare(
+        "SELECT 1 FROM audit_events WHERE action='desktop.dispatch.full' AND json_extract(metadata_json,'$.turnId')=? AND json_extract(metadata_json,'$.threadId')=? ORDER BY id DESC LIMIT 1",
+      )
+      .get(row.turn_id!, threadId);
+    return {
+      turnId: row.turn_id,
+      permissionPreset: elevated ? 'full-access' : row.permissionPreset,
+      approvalPolicy: elevated ? 'never' : row.approvalPolicy,
+    };
+  }
+
   getTurnExecutionModel(turnId: string, threadId: string): string | null {
     const row = this.database
       .prepare('SELECT request_json FROM turn_execution_intents WHERE turn_id=? AND thread_id=?')
@@ -2822,6 +2847,7 @@ export class SqliteRepository {
   }
 
   enqueueTurn(input: {
+    desktopClientId?: string;
     threadId: string;
     idempotencyKey: string;
     requestHash: string;
@@ -2848,8 +2874,8 @@ export class SqliteRepository {
       }
       const inserted = this.database
         .prepare(
-          `INSERT INTO queued_turns(thread_id,idempotency_key,request_hash,request_json,claim_token,status,error_code,created_at,updated_at)
-           VALUES(?,?,?,?,?,'queued',NULL,?,?)`,
+          `INSERT INTO queued_turns(thread_id,idempotency_key,request_hash,request_json,claim_token,status,error_code,created_at,updated_at,desktop_client_id)
+           VALUES(?,?,?,?,?,'queued',NULL,?,?,?)`,
         )
         .run(
           input.threadId,
@@ -2859,6 +2885,7 @@ export class SqliteRepository {
           input.claimToken,
           now,
           now,
+          input.desktopClientId ?? null,
         );
       const id = Number(inserted.lastInsertRowid);
       const position = (

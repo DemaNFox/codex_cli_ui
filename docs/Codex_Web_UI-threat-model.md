@@ -307,3 +307,16 @@ flowchart LR
 - A trusted personal browser profile is assumed. IndexedDB improves reload latency but is not encryption at
   rest against another local user or compromised browser profile; explicit logout and unauthenticated startup
   remove the mirror, while clearing site data remains the recovery path for a lost device profile.
+
+### Trusted Desktop handoff on a dedicated host
+
+A stolen Desktop bearer could otherwise turn untrusted checkpoint text into unrestricted host commands.
+Impact is critical on a host-admin runner. The owner must protect the selected credential as a host
+administrator credential. The default remains restricted. Only the operator can pin one handoff-only
+credential ID, one project ID and canonical directory, and one ChatGPT account fingerprint in the API
+service environment. Recheck these values, expiry, revocation and the owner's explicit runtime settings at
+dispatch. Bind returns to the originating Desktop client. Never take privilege fields from checkpoint
+text or a request body. Keep the stored baseline for schedules, quota recovery and switches to another
+account. Goal creation and approval endpoints retain their separate checks. Full access does not enforce
+filesystem isolation or CRM policy. Deployment, paid usage and external actions still require their
+independent authorizations.

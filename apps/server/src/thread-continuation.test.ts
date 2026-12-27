@@ -37,6 +37,7 @@ function queuedTurn(
       approvalPolicy: 'on-request',
       idempotencyKey: `00000000-0000-4000-8000-${String(id).padStart(12, '0')}`,
     },
+    desktopClientId: null,
     claimToken: `claim-${id}`,
     status,
     errorCode: status === 'unknown' ? 'IDEMPOTENCY_OUTCOME_UNKNOWN' : null,
