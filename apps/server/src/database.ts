@@ -2771,9 +2771,10 @@ export class SqliteRepository {
     requestHash: string;
     request: StartTurnRequest;
     claimToken: string;
+    inTransaction?: true;
   }): { record: QueuedTurnRecord; position: number } {
     const now = new Date().toISOString();
-    this.database.exec('BEGIN IMMEDIATE');
+    if (!input.inTransaction) this.database.exec('BEGIN IMMEDIATE');
     try {
       const count = this.database
         .prepare(
@@ -2836,10 +2837,10 @@ export class SqliteRepository {
           input.requestHash,
         ).changes;
       if (completed !== 1) throw new Error('IDEMPOTENCY_RESERVATION_LOST');
-      this.database.exec('COMMIT');
+      if (!input.inTransaction) this.database.exec('COMMIT');
       return { record: this.getQueuedTurn(id)!, position };
     } catch (error) {
-      this.database.exec('ROLLBACK');
+      if (!input.inTransaction) this.database.exec('ROLLBACK');
       throw error;
     }
   }

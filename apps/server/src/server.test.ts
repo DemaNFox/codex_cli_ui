@@ -1,3 +1,4 @@
+import { AuthService } from './auth.js';
 import { randomUUID } from 'node:crypto';
 import {
   capabilitySchema,
@@ -888,6 +889,7 @@ async function fixture(
   await app.ready();
   return {
     app,
+    config,
     repository,
     appServer,
     attachmentStore,
@@ -1429,6 +1431,96 @@ describe('Codex routes', () => {
     expect(
       appServer.requests.filter((r) => r.method === 'thread/goal/set').map((r) => r.params),
     ).toMatchObject([{ status: 'paused' }]);
+  });
+
+  it('hands an existing Web chat to Desktop and atomically queues exactly one restricted return', async () => {
+    const { app, repository, projectPath, config } = await fixture();
+    const project = await createProject(app, projectPath, (await login(app)).headers);
+    const id = await createThread(app, project.id, (await login(app)).headers);
+    const url = '/api/desktop/' + id;
+    const auth = new AuthService(config, repository);
+    const token = (scope: 'handoff' | 'submit') => ({
+      authorization:
+        'Bearer ' +
+        auth.issueClientToken('test', [scope], new Date(Date.now() + 60000).toISOString()).token,
+    });
+    const headers = token('handoff');
+    expect((await app.inject({ url, headers: token('submit') })).statusCode).toBe(403);
+    expect((await app.inject({ url: '/api/remote-projects', headers })).statusCode).toBe(403);
+    expect((await app.inject({ url: '/api/desktop', headers })).body).toContain(id);
+    repository.appendEvent({
+      threadId: id,
+      turnId: 'x',
+      kind: 'user-message',
+      phase: 'completed',
+      payload: { text: 'visible' },
+    });
+    repository.appendEvent({
+      threadId: id,
+      turnId: 'x',
+      kind: 'agent-message',
+      phase: 'completed',
+      payload: { text: 'hidden', messagePhase: 'commentary' },
+    });
+    const post = (payload: Record<string, unknown>) =>
+      app.inject({ method: 'POST', url, headers, payload });
+    const check = { action: 'checkout', revision: 0, note: 'pc', idempotencyKey: randomUUID() };
+    const first = await post(check);
+    expect(first.statusCode, first.body).toBe(200);
+    const revision = first.json<{ data: { revision: number } }>().data.revision;
+    expect((await post(check)).json()).toEqual(first.json());
+    const page = await app.inject({ url: url + '?after=0&revision=' + revision, headers });
+    expect(page.body).toContain('visible');
+    expect(page.body).not.toContain('hidden');
+    const back = {
+      action: 'return',
+      revision,
+      note: 'server',
+      context: 'continue',
+      idempotencyKey: randomUUID(),
+    };
+    expect((await post({ ...back, revision: 0 })).statusCode).toBe(409);
+    expect((await post({ ...back, permissionPreset: 'full-access' })).statusCode).toBe(400);
+    repository.database.exec(
+      "CREATE TRIGGER fail_queue BEFORE INSERT ON queued_turns BEGIN SELECT RAISE(ABORT,'test'); END",
+    );
+    expect((await post(back)).statusCode).toBeGreaterThanOrEqual(400);
+    expect(
+      (await app.inject({ url, headers })).json<{ data: { owner: string } }>().data.owner,
+    ).toBe('pc');
+    repository.database.exec('DROP TRIGGER fail_queue');
+    const ok = await post(back);
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect((await post(back)).json()).toEqual(ok.json());
+    expect((await post({ ...back, context: 'different' })).statusCode).toBe(409);
+    expect(repository.getQueuedTurnByIdempotency(id, back.idempotencyKey)?.request).toMatchObject({
+      approvalPolicy: 'on-request',
+      permissionPreset: 'workspace-write',
+    });
+    expect(
+      (await app.inject({ url: url + '?after=0&revision=' + revision, headers })).statusCode,
+    ).toBe(409);
+  });
+  it('deduplicates a new Desktop chat', async () => {
+    const { app, repository, projectPath, config } = await fixture();
+    const project = await createProject(app, projectPath, (await login(app)).headers);
+    const headers = {
+      authorization:
+        'Bearer ' +
+        new AuthService(config, repository).issueClientToken(
+          'test',
+          ['handoff'],
+          new Date(Date.now() + 60000).toISOString(),
+        ).token,
+    };
+    const payload = { projectId: project.id, requestId: randomUUID(), context: 'checkpoint' };
+    const post = () => app.inject({ url: '/api/desktop', method: 'POST', headers, payload });
+    const first = await post();
+    expect(first.statusCode, first.body).toBe(202);
+    expect((await post()).json<{ data: { threadId: string } }>().data.threadId).toBe(
+      first.json<{ data: { threadId: string } }>().data.threadId,
+    );
+    expect(repository.listThreads(project.id, false)).toHaveLength(1);
   });
 
   it('serializes goals and hands the project to a PC without replaying work', async () => {

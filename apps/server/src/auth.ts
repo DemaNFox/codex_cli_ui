@@ -21,7 +21,7 @@ export interface AuthContext {
   readonly expiresAt: string;
 }
 
-export type ClientTokenScope = 'submit' | 'read' | 'cancel';
+export type ClientTokenScope = 'submit' | 'read' | 'cancel' | 'handoff';
 
 export interface ClientTokenContext {
   readonly id: string;
