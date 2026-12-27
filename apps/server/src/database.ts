@@ -785,7 +785,7 @@ export class SqliteRepository {
     this.migrateProjectArchived();
     this.migrateApprovalResolvingState();
     this.migrateIdempotencyState();
-    this.migrateThreadActiveTurn();
+    this.migrateThreadRuntimeColumns();
     this.migrateAttachmentFileDeletionDueTime();
     this.migrateQueuedTurnDismissal();
     this.migrateQueuedTurnRecoveryColumns();
@@ -940,12 +940,16 @@ export class SqliteRepository {
     }
   }
 
-  private migrateThreadActiveTurn(): void {
+  private migrateThreadRuntimeColumns(): void {
     const columns = this.database.prepare('PRAGMA table_info(threads)').all() as unknown as {
       name: string;
     }[];
     if (!columns.some((column) => column.name === 'active_turn_id'))
       this.database.exec('ALTER TABLE threads ADD COLUMN active_turn_id TEXT');
+    if (!columns.some((column) => column.name === 'local_archive'))
+      this.database.exec(
+        'ALTER TABLE threads ADD COLUMN local_archive INTEGER NOT NULL DEFAULT 0 CHECK(local_archive IN (0,1))',
+      );
   }
 
   private migrateAttachmentFileDeletionDueTime(): void {
@@ -2267,7 +2271,9 @@ export class SqliteRepository {
       .prepare(
         `INSERT INTO threads(id,project_id,name,preview,model,status,active_turn_id,archived,instruction_sources_json,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-      name=excluded.name,preview=excluded.preview,model=excluded.model,status=excluded.status,active_turn_id=excluded.active_turn_id,archived=excluded.archived,
+      name=excluded.name,preview=excluded.preview,model=excluded.model,status=excluded.status,active_turn_id=excluded.active_turn_id,
+      archived=CASE WHEN threads.local_archive=1 THEN CASE WHEN excluded.status='active' OR excluded.active_turn_id IS NOT NULL THEN 0 ELSE 1 END ELSE excluded.archived END,
+      local_archive=CASE WHEN excluded.status='active' OR excluded.active_turn_id IS NOT NULL THEN 0 ELSE threads.local_archive END,
       instruction_sources_json=excluded.instruction_sources_json,updated_at=excluded.updated_at`,
       )
       .run(
@@ -2302,10 +2308,14 @@ export class SqliteRepository {
     ).map(threadFromRow);
   }
 
-  setThreadArchived(id: string, archived: boolean): Thread | undefined {
+  isLocalArchive(id: string): boolean {
+    return !!this.database.prepare('SELECT 1 FROM threads WHERE id=? AND local_archive=1').get(id);
+  }
+
+  setThreadArchived(id: string, archived: boolean, localOnly = false): Thread | undefined {
     this.database
-      .prepare('UPDATE threads SET archived=?,updated_at=? WHERE id=?')
-      .run(archived ? 1 : 0, new Date().toISOString(), id);
+      .prepare('UPDATE threads SET archived=?,local_archive=?,updated_at=? WHERE id=?')
+      .run(archived ? 1 : 0, archived && localOnly ? 1 : 0, new Date().toISOString(), id);
     return this.getThread(id);
   }
 
@@ -2316,9 +2326,22 @@ export class SqliteRepository {
     const current = this.getThread(id);
     if (!current) return undefined;
     const updated = { ...current, ...patch, updatedAt: new Date().toISOString() };
+    const active = Number(updated.status === 'active' || updated.activeTurnId !== null);
     this.database
-      .prepare('UPDATE threads SET name=?,status=?,active_turn_id=?,updated_at=? WHERE id=?')
-      .run(updated.name, updated.status, updated.activeTurnId, updated.updatedAt, id);
+      .prepare(
+        `UPDATE threads SET name=?,status=?,active_turn_id=?,updated_at=?,
+        archived=CASE WHEN local_archive=1 AND ? THEN 0 ELSE archived END,
+        local_archive=CASE WHEN ? THEN 0 ELSE local_archive END WHERE id=?`,
+      )
+      .run(
+        updated.name,
+        updated.status,
+        updated.activeTurnId,
+        updated.updatedAt,
+        active,
+        active,
+        id,
+      );
     return this.getThread(id);
   }
 
@@ -2938,6 +2961,12 @@ export class SqliteRepository {
         )
         .run(now, now, id, threadId).changes === 1
     );
+  }
+
+  hasNonReviewQueue(threadId: string): boolean {
+    return !!this.database
+      .prepare("SELECT 1 FROM queued_turns WHERE thread_id=? AND status!='unknown' LIMIT 1")
+      .get(threadId);
   }
 
   hasOutstandingQueuedTurns(threadId: string): boolean {

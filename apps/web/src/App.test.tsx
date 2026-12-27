@@ -860,12 +860,13 @@ describe('App', () => {
     expect(within(queue).getByText(queuedTurn.textPreview)).not.toBeNull();
     expect(
       within(queue).getByText(
-        'Сервер потерял подтверждение запуска, продолжает сверку с Codex и не будет повторять задачу вслепую.',
+        'Сервер проверяет запуск в Codex и не отправит задачу повторно. Архив сохранит запись. Если работа уже началась, она продолжится.',
       ),
     ).not.toBeNull();
     expect(within(queue).queryByRole('button', { name: /повтор|отмен/i })).toBeNull();
     expect(within(queue).getByRole('button', { name: 'Проверить сейчас' })).not.toBeNull();
     expect(within(queue).getByRole('button', { name: 'Новый чат' })).not.toBeNull();
+    expect(within(queue).getByRole('button', { name: 'Архивировать чат' })).not.toBeNull();
   });
 
   it('shows reconciliation progress once and refreshes the resolved thread and queue', async () => {

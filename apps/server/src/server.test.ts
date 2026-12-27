@@ -2755,6 +2755,11 @@ describe('Codex routes', () => {
       },
     });
     expect(turn.statusCode).toBe(202);
+    appServer.setThreadStatus(threadId, 'idle');
+    appServer.emit({
+      method: 'turn/completed',
+      params: { threadId, turn: { id: 'turn-1', status: 'completed' } },
+    });
 
     expect(
       (
@@ -3194,6 +3199,11 @@ describe('Codex routes', () => {
       },
     });
     expect(turn.statusCode).toBe(202);
+    appServer.setThreadStatus(threadId, 'idle');
+    appServer.emit({
+      method: 'turn/completed',
+      params: { threadId, turn: { id: 'turn-1', status: 'completed' } },
+    });
     appServer.failNextArchiveResponseAfterMutation();
 
     const response = await app.inject({
@@ -3306,6 +3316,46 @@ describe('Codex routes', () => {
     expect(turnStartIndex).toBeGreaterThan(resumeIndex);
   });
 
+  it('archives an unconfirmed start locally, survives list refresh and restores the same review card without replay', async () => {
+    const { app, appServer, repository, projectPath } = await fixture();
+    const { headers } = await login(app);
+    const project = await createProject(app, projectPath, headers);
+    const id = await createThread(app, project.id, headers);
+    const key = '42000000-0000-4000-8000-000000000077';
+    const queued = seedUnknownQueuedTurn(repository, id, key);
+    const post = (action: string) =>
+      app.inject({ method: 'POST', url: '/api/threads/' + id + '/' + action, headers });
+    repository.updateThreadRuntime(id, { status: 'active', activeTurnId: 'running' });
+    expect((await post('archive')).statusCode).toBe(409);
+    expect(repository.getThread(id)?.archived).toBe(false);
+    repository.updateThreadRuntime(id, { status: 'idle', activeTurnId: null });
+    for (const action of ['archive', 'archive'])
+      expect((await post(action)).json()).toMatchObject({ data: { archived: true } });
+    const list = (archived: boolean) =>
+      app.inject({
+        url: '/api/threads?projectId=' + project.id + '&archived=' + String(archived),
+        headers,
+      });
+    expect((await list(false)).json()).toMatchObject({ data: [] });
+    expect((await list(true)).json()).toMatchObject({ data: [{ id, archived: true }] });
+    expect((await post('unarchive')).json()).toMatchObject({ data: { archived: false } });
+    expect(repository.listVisibleQueuedTurns(id)).toEqual([
+      expect.objectContaining({ id: queued.id, status: 'unknown', dismissedAt: null }),
+    ]);
+    expect(repository.getIdempotent('turn:' + id, key)?.state).toBe('unknown');
+    expect(
+      appServer.requests.filter((r) =>
+        ['thread/archive', 'thread/unarchive', 'turn/start', 'turn/interrupt'].includes(r.method),
+      ),
+    ).toHaveLength(0);
+    expect((await post('archive')).statusCode).toBe(200);
+    repository.updateThreadRuntime(id, { status: 'active', activeTurnId: 'late' });
+    expect(repository.completeQueuedTurn(queued.id, 'late', null)).toBe(true);
+    expect((await post('archive')).statusCode).toBe(409);
+    expect(appServer.requests.some((r) => r.method === 'thread/archive')).toBe(false);
+    expect(repository.getThread(id)?.archived).toBe(false);
+  });
+
   it('archives an empty local chat when Codex has not persisted its thread yet', async () => {
     const { app, appServer, projectPath, repository } = await fixture();
     const session = await login(app);
@@ -3352,6 +3402,11 @@ describe('Codex routes', () => {
       },
     });
     expect(turn.statusCode).toBe(202);
+    appServer.setThreadStatus(threadId, 'idle');
+    appServer.emit({
+      method: 'turn/completed',
+      params: { threadId, turn: { id: 'turn-1', status: 'completed' } },
+    });
 
     appServer.failNextRequestWith = new Error('APP_SERVER_REQUEST_FAILED');
     const response = await app.inject({

@@ -485,6 +485,8 @@ function errorMessage(error: unknown): string {
 
 function archiveErrorMessage(error: unknown, action: 'archive' | 'restore'): string {
   if (error instanceof ApiError) {
+    if (error.code === 'THREAD_ARCHIVE_BUSY')
+      return 'Чат ещё активен. Завершите работу или ответьте на запрос подтверждения перед архивацией.';
     if (error.code === 'QUEUED_TURNS_PENDING') {
       return 'В этом чате есть задачи в очереди. Дождитесь их запуска или завершения, затем архивируйте чат.';
     }
@@ -5652,6 +5654,7 @@ function Workspace({
     invalidateNavigationRequests();
     setThreads((current) => current.filter((item) => item.id !== id));
     setRecentThreads((current) => current.filter((item) => item.id !== id));
+    setError(null);
     const archivedSelection = threadId === id;
     if (archivedSelection) setThreadId(null);
     try {
@@ -6779,8 +6782,8 @@ function Workspace({
                       {queuedTurn.status === 'needsReview' && (
                         <div className="queued-turn-review">
                           <small>
-                            Сервер потерял подтверждение запуска, продолжает сверку с Codex и не
-                            будет повторять задачу вслепую.
+                            Сервер проверяет запуск в Codex и не отправит задачу повторно. Архив
+                            сохранит запись. Если работа уже началась, она продолжится.
                           </small>
                           <div className="queued-turn-actions">
                             <button
@@ -6792,6 +6795,21 @@ function Workspace({
                             >
                               {reconciling ? 'Проверяем…' : 'Проверить сейчас'}
                             </button>
+                            {threadId &&
+                              !archiveView &&
+                              queuedTurns.every(
+                                (item) =>
+                                  item.threadId === threadId && item.status === 'needsReview',
+                              ) && (
+                                <button
+                                  type="button"
+                                  className="queued-turn-new-chat"
+                                  disabled={reconciling || busy || active}
+                                  onClick={() => void archiveThread(threadId)}
+                                >
+                                  Архивировать чат
+                                </button>
+                              )}
                             {cancellableAmbiguous && (
                               <button
                                 type="button"

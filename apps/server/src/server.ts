@@ -2365,7 +2365,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
       };
     }
     const previousThread = repository.getThread(existing.id) ?? existing;
-    const thread = repository.upsertThread(mappedThread);
+    const thread = repository.upsertThread({ ...mappedThread, archived: previousThread.archived });
     if (
       nativeObservationUnchanged &&
       (thread.status !== previousThread.status ||
@@ -4956,8 +4956,34 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
     if (!thread) throw new HttpError(404, 'THREAD_NOT_FOUND');
     if (archived && (tasks.lock(thread.projectId) || changingTasks.has(thread.projectId)))
       throw new HttpError(409, 'PROJECT_IN_USE');
-    if (archived && repository.hasOutstandingQueuedTurns(id))
+    if (archived && repository.hasNonReviewQueue(id))
       throw new HttpError(409, 'QUEUED_TURNS_PENDING');
+    if (
+      archived &&
+      (thread.status === 'active' ||
+        thread.activeTurnId !== null ||
+        activeTurnIdForThread(id) !== null ||
+        nativeActiveThreads.has(id) ||
+        treeBusyThreads.has(id) ||
+        (pendingTurnStartThreads.get(id) ?? 0) > 0 ||
+        repository.countActiveSubagentsForRoot(id) > 0 ||
+        repository.listUnfinishedApprovals().some((a) => a.threadId === id))
+    )
+      throw new HttpError(409, 'THREAD_ARCHIVE_BUSY');
+    // An unknown receipt cannot run again. Keep its evidence and fence intact, even
+    // if Codex never persisted a thread. Only change local navigation in that case.
+    if (
+      repository.isLocalArchive(id) ||
+      (archived && !thread.archived && repository.hasUnknownQueuedTurn(id))
+    ) {
+      if (thread.archived === archived) return { data: thread };
+      const updated = repository.setThreadArchived(id, archived, true)!;
+      repository.audit(archived ? 'thread.archive' : 'thread.unarchive', 'succeeded', {
+        threadId: id,
+        reason: 'local_unconfirmed_start',
+      });
+      return { data: updated };
+    }
     if (thread.archived !== archived) {
       try {
         await appServer.request(archived ? 'thread/archive' : 'thread/unarchive', { threadId: id });

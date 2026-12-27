@@ -266,6 +266,11 @@ operator may hide only the local queue card. The durable unknown record, idempot
 retained, new work in that chat stays blocked, and the UI warns that a late native task may still appear. This
 allows the chat to be archived without claiming that Codex work was stopped. The card can also request another
 authoritative check or open a blank new chat without resending the uncertain task.
+
+When only unconfirmed starts remain, Archive moves an idle chat to the Web UI archive even if Codex has
+no native history for it. Restore returns the original review cards. Both actions are local and retain the
+request, attachments and duplicate-start protection. A late active turn makes the chat visible again.
+Real queued or dispatching work still blocks archival.
 Resource reconfiguration, draining and degraded-capacity
 states still fail closed instead of silently adding work. A rare interrupted start is shown as requiring review;
 it is reconciled against Codex and is never retried blindly. An answer emitted before the whole turn finishes

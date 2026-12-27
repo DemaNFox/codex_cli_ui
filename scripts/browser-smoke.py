@@ -1794,6 +1794,13 @@ def main() -> int:
             queued_region = page.get_by_role("region", name="Задачи в очереди")
             queued_region.get_by_text("Требует проверки", exact=True).wait_for()
             queued_region.get_by_role("button", name="Новый чат").wait_for()
+            if os.environ.get("CODEX_WEB_ARCHIVE_REVIEW") == "1":
+                queued_region.get_by_role("button", name="Архивировать чат").click(timeout=5000)
+                queued_region.wait_for(state="detached", timeout=5000)
+                assert archived and ambiguous_turn_visible
+                browser.close()
+                print("browser-smoke: archive without dismissing ambiguous receipt passed")
+                return 0
             queued_region.get_by_role("button", name="Проверить сейчас").click()
             queued_region.get_by_role(
                 "button", name="Скрыть локальную запись"
