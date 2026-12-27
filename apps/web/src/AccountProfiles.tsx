@@ -59,7 +59,7 @@ export function AccountProfiles({
       const next = await api.updateProfiles(csrfToken, command);
       setSnapshot(next);
       setName('');
-      if (command.action === 'select') await refresh();
+      if (command.action === 'select' || command.action === 'save') await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Не удалось применить изменения.');
       await api

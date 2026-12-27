@@ -3718,3 +3718,81 @@ button:disabled {
     padding-inline: 0.55rem;
   }
 }
+.account-row {
+  position: relative;
+}
+.account-row .profile-button {
+  width: 100%;
+}
+.profile-button::after {
+  content: '⌃';
+  margin-left: auto;
+  color: var(--muted);
+}
+.profile-button[aria-expanded='true']::after {
+  transform: rotate(180deg);
+}
+.account-popover {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  right: 0;
+  z-index: 55;
+  padding: 0.5rem;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  box-shadow: 0 10px 34px #0006;
+  max-height: calc(100dvh - 6rem);
+  overflow: auto;
+}
+.account-popover button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  padding: 0.6rem;
+  background: transparent;
+  border: 0;
+  border-radius: 0.55rem;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.account-popover button:enabled:hover,
+.account-popover button:focus-visible {
+  background: var(--border);
+}
+.account-popover button[aria-pressed='true'] {
+  opacity: 1;
+  background: var(--border-soft);
+  cursor: default;
+}
+.account-popover small {
+  color: var(--muted);
+  font-size: 0.74rem;
+  flex-shrink: 0;
+}
+.account-popover > small {
+  display: block;
+  padding: 0.35rem 0.6rem;
+}
+.account-popover p {
+  font-size: 0.77rem;
+  margin: 0.4rem 0.6rem;
+  overflow-wrap: anywhere;
+}
+.account-popover hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 0.3rem;
+}
+.account-choices {
+  max-height: 35dvh;
+  overflow: auto;
+}
+.diagnostics .profile-name {
+  overflow-wrap: anywhere;
+}

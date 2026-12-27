@@ -3596,6 +3596,13 @@ describe('Codex routes', () => {
     expect((await send({ action: 'save', source, name: 'A' })).json()).toMatchObject({
       profiles: [{ id: source, name: 'A' }],
     });
+    const status = await app.inject({
+      method: 'GET',
+      url: '/api/system/capabilities',
+      headers: session.headers,
+    });
+    expect(status.json().profileName).toBe('A');
+    expect(status.body).not.toContain('private-account-id');
     expect(
       (await send({ action: 'configure', enabled: true, threshold: 17 })).json(),
     ).toMatchObject({ enabled: true, threshold: 17 });

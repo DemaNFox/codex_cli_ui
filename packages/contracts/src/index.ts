@@ -586,6 +586,7 @@ export const updateAutoRateLimitResetRequestSchema = z.object({
 });
 
 export const capabilitySchema = z.object({
+  profileName: z.string().min(1).max(48).nullable().optional(),
   codexVersion: z.string(),
   authenticated: z.boolean(),
   account: codexAccountSchema.nullable(),

@@ -22,6 +22,7 @@ import type {
   UserInputQuestion,
 } from '@codex-web/contracts';
 
+import { AccountMenu, type MenuProps } from './AccountMenu.js';
 import { AccountProfiles } from './AccountProfiles.js';
 import { ApiError, api } from './api.js';
 import { ClientTokenSettings } from './ClientTokenSettings.js';
@@ -1294,6 +1295,7 @@ function NavigationSidebar({
   onArchiveProject,
   onRestoreProject,
   onLogout,
+  menu,
   onOpenSettings,
   settingsButtonRef,
   username,
@@ -1328,6 +1330,7 @@ function NavigationSidebar({
   onArchiveProject: (id: string) => void;
   onRestoreProject: (id: string) => void;
   onLogout: () => void;
+  menu: MenuProps;
   onOpenSettings: () => void;
   settingsButtonRef: RefObject<HTMLButtonElement | null>;
   username: string;
@@ -1558,24 +1561,13 @@ function NavigationSidebar({
           {!recentThreads.length && <p className="empty-hint">Недавних чатов пока нет.</p>}
         </nav>
       </div>
-      <div className="account-row">
-        <button
-          ref={settingsButtonRef}
-          className="profile-button"
-          type="button"
-          onClick={onOpenSettings}
-          aria-haspopup="dialog"
-          aria-label={`Открыть настройки профиля ${username}`}
-        >
-          <span className="avatar" aria-hidden="true">
-            {username.slice(0, 1).toUpperCase()}
-          </span>
-          <span>{username}</span>
-        </button>
-        <button className="ghost" onClick={onLogout}>
-          Выйти
-        </button>
-      </div>
+      <AccountMenu
+        {...menu}
+        trigger={settingsButtonRef}
+        username={username}
+        onSettings={onOpenSettings}
+        onLogout={onLogout}
+      />
       {renameTarget && (
         <RenameThreadDialog
           thread={renameTarget}
@@ -3531,6 +3523,9 @@ function Diagnostics({
         <p>Загрузка…</p>
       ) : (
         <>
+          {capability.profileName && (
+            <strong className="profile-name">Профиль · {capability.profileName}</strong>
+          )}
           <h3>Лимиты аккаунта</h3>
           {capability.rateLimits?.length ? (
             <div className="rate-limit-list">
@@ -4597,6 +4592,10 @@ function Workspace({
     window.setTimeout(() => returnFocus?.focus());
   }, []);
 
+  const refreshProfile = useCallback(
+    () => refreshCapabilityForThread(selectedThreadRef.current?.id ?? null),
+    [],
+  );
   async function refreshCapabilityForThread(requestedThreadId: string | null): Promise<void> {
     const requestId = ++capabilityRequestRef.current;
     const next = await api.capabilities(requestedThreadId);
@@ -5012,10 +5011,15 @@ function Workspace({
             `Каталог моделей временно недоступен. Сохранённый выбор будет использован без изменений. ${errorMessage(cause)}`,
           );
       });
+    const initialRequest = capabilityRequestRef.current;
     void api
       .capabilities()
       .then((systemCapability) => {
-        if (!cancelled && navigationEpoch === navigationEpochRef.current)
+        if (
+          !cancelled &&
+          initialRequest === capabilityRequestRef.current &&
+          navigationEpoch === navigationEpochRef.current
+        )
           setCapability(systemCapability);
       })
       .catch((cause: unknown) => {
@@ -6246,6 +6250,7 @@ function Workspace({
     setSettingsOpen(true);
     setCodexUpdateDiscoveryBusy(true);
     setError(null);
+    const settingsRequest = ++capabilityRequestRef.current;
     const [resourceResult, codexUpdateResult, discoveryResult, capabilityResult] =
       await Promise.allSettled([
         api.resourceLimits(),
@@ -6271,7 +6276,8 @@ function Workspace({
     } else {
       setCodexUpdateDiscoveryError(errorMessage(discoveryResult.reason));
     }
-    if (capabilityResult.status === 'fulfilled') setCapability(capabilityResult.value);
+    if (settingsRequest === capabilityRequestRef.current && capabilityResult.status === 'fulfilled')
+      setCapability(capabilityResult.value);
     setCodexUpdateDiscoveryBusy(false);
   }
 
@@ -6462,6 +6468,17 @@ function Workspace({
         onCloseArchivedProjects={() => setArchivedProjectsOpen(false)}
         onArchiveProject={(id) => void archiveProject(id)}
         onRestoreProject={(id) => void restoreProject(id)}
+        menu={{
+          csrfToken: session.csrfToken,
+          profileName: capability?.profileName,
+          running: active || threads.some((t) => t.status === 'active'),
+          refresh: refreshProfile,
+          report: setError,
+          onStatus: () => {
+            setMobileNavigationOpen(false);
+            openStatus();
+          },
+        }}
         username={session.username}
         disabled={busy}
         newChatDisabled={capability?.authenticated === false}
@@ -6596,6 +6613,7 @@ function Workspace({
               className="ghost"
               onClick={() => (showDiagnostics ? closeDiagnostics() : void openStatus())}
               aria-expanded={showDiagnostics}
+              title={capability?.profileName ? 'Статус · ' + capability.profileName : undefined}
               aria-controls="codex-diagnostics"
               disabled={statusRefreshing}
             >

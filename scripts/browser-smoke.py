@@ -304,7 +304,8 @@ def main() -> int:
                     profiles.update(enabled=data["enabled"], threshold=data["threshold"])
                 elif data["action"] == "select":
                     assert data["source"] == profiles["active"]
-                    profiles.update(active=data["target"])
+                    if profiles.get("status") != "Задача продолжена на прежнем аккаунте.":
+                        profiles.update(active=data["target"])
                 else:
                     raise AssertionError("unexpected profile action")
             payload(route, 200, profiles)
@@ -313,6 +314,7 @@ def main() -> int:
                 route,
                 200,
                 {
+                    "profileName": "One" if profiles["active"] == "a"*64 else "Two",
                     "codexVersion": "codex-cli 0.153.4",
                     "appServerReady": True,
                     "authenticated": True,
@@ -1546,7 +1548,8 @@ def main() -> int:
                 for selector in (".chat-toolbar",".composer-controls",".chat-schedule"):
                     assert page.locator(selector).evaluate("e=>e.scrollWidth<=e.clientWidth+1"), (width,selector)
             size(1440)
-            page.get_by_role("button", name="Открыть настройки профиля owner").click()
+            page.locator(".profile-button").click()
+            page.locator(".account-popover").get_by_role("button", name="Настройки").click()
             page.locator(".profile-panel").wait_for()
             page.screenshot(path="settings.png")
             size(360)
@@ -1557,7 +1560,8 @@ def main() -> int:
             client_tokens[:] = [{"id":"browser-fixture","name":"Desktop Windows handoff 20261227","scopes":["handoff"],"createdAt":"2026-10-01T00:00:00.000Z","expiresAt":"2027-03-27T00:00:00.000Z","revokedAt":None}]
             page.set_default_timeout(5000)
             page.set_viewport_size({"width":1024,"height":760})
-            page.get_by_role("button", name="Открыть настройки профиля owner").click()
+            page.locator(".profile-button").click()
+            page.locator(".account-popover").get_by_role("button", name="Настройки").click()
             settings = page.get_by_role("dialog", name="Настройки")
             for i,tab in enumerate(["Аккаунт","Обновления","Ресурсы","Skills и инструкции","Внешние клиенты"]):
                 settings.get_by_role("tab",name=tab).click()
@@ -1586,7 +1590,8 @@ def main() -> int:
         if os.environ.get("CODEX_WEB_PROFILES_ONLY") == "1":
             page.set_viewport_size({"width": 1440, "height": 900})
             page.set_default_timeout(8000)
-            page.get_by_role("button", name="Открыть настройки профиля owner").click()
+            page.locator(".profile-button").click()
+            page.locator(".account-popover").get_by_role("button", name="Настройки").click()
             settings = page.get_by_role("dialog", name="Настройки")
             threshold = settings.get_by_role("spinbutton", name="Остаток лимита, %")
             assert threshold.input_value() == "10"
@@ -1600,12 +1605,39 @@ def main() -> int:
             assert profiles["active"] == "b"*64
             page.set_viewport_size({"width": 390, "height": 760})
             assert settings.locator(".profile-panel").evaluate("e => e.scrollWidth <= e.clientWidth")
-            print("account profiles settings, threshold and selection OK")
+            page.keyboard.press("Escape")
+            settings.wait_for(state="detached")
+            page.get_by_role("button", name="Открыть навигацию").click()
+            trigger = page.locator(".profile-button")
+            trigger.click()
+            popup = page.locator(".account-popover")
+            popup.get_by_role("button", name="Two", pressed=True).wait_for()
+            assert popup.evaluate("e => e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().top >= 0")
+            page.keyboard.press("Escape")
+            popup.wait_for(state="detached")
+            trigger.click()
+            profiles["status"] = "Задача продолжена на прежнем аккаунте."
+            popup.get_by_role("button", name="One").click()
+            assert popup.get_by_role("alert").inner_text() == profiles["status"]
+            assert profiles["active"] == "b"*64
+            profiles["status"] = ""
+            popup.get_by_role("button", name="One").click()
+            popup.wait_for(state="detached")
+            assert profiles["active"] == "a"*64
+            trigger.get_by_text("One").wait_for()
+            trigger.click()
+            popup.get_by_role("button", name="Статус и лимиты").click()
+            page.get_by_label("Статус Codex").get_by_text("Профиль · One").wait_for()
+            profiles.update(active="b"*64)
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            page.get_by_label("Статус Codex").get_by_text("Профиль · Two").wait_for()
+            print("account menu mobile, status, settings, threshold and selection OK")
             return 0
         if os.environ.get("CODEX_WEB_AUTO_ONLY") == "1":
             page.set_viewport_size({"width":1440,"height":900})
             page.set_default_timeout(6000)
-            page.get_by_role("button", name="Открыть настройки профиля owner").click()
+            page.locator(".profile-button").click()
+            page.locator(".account-popover").get_by_role("button", name="Настройки").click()
             settings = page.get_by_role("dialog", name="Настройки")
             settings.get_by_role("tab", name="Обновления").click()
             auto = settings.get_by_label("Автоматически обновлять Codex CLI", exact=False)
@@ -2276,8 +2308,9 @@ def main() -> int:
             print("browser-smoke: chat and account usage scopes passed")
             return 0
         diagnostics.get_by_role("button", name="Закрыть диагностику").click()
-        profile = page.get_by_role("button", name="Открыть настройки профиля owner")
+        profile = page.locator(".profile-button")
         profile.click()
+        page.locator(".account-popover").get_by_role("button", name="Настройки").click()
         settings = page.get_by_role("dialog", name="Настройки")
         settings.wait_for()
         settings.get_by_text("owner@example.test", exact=True).wait_for()
@@ -2314,6 +2347,7 @@ def main() -> int:
             raise AssertionError("Skills settings did not insert the selected skill")
         composer.fill("")
         profile.click()
+        page.locator(".account-popover").get_by_role("button", name="Настройки").click()
         settings = page.get_by_role("dialog", name="Настройки")
         settings.get_by_role("button", name="Сменить аккаунт").click()
         account_dialog = page.get_by_role("dialog", name="Смена аккаунта Codex")
@@ -2433,7 +2467,7 @@ def main() -> int:
             or navigation_box["x"] + navigation_box["width"] > 391
         ):
             raise AssertionError(f"mobile navigation drawer is outside the viewport: {navigation_box}")
-        logout = page.get_by_role("button", name="Выйти")
+        logout = page.locator(".profile-button")
         logout_box_before = logout.bounding_box()
         page.locator(".navigation-scroll").evaluate(
             """element => {

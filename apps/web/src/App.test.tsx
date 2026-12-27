@@ -363,7 +363,8 @@ async function openSettings(
   user: ReturnType<typeof userEvent.setup>,
   tab: 'Аккаунт' | 'Обновления' | 'Ресурсы' | 'Skills и инструкции' = 'Аккаунт',
 ) {
-  await user.click(await screen.findByRole('button', { name: /Открыть настройки профиля/ }));
+  await user.click(await screen.findByRole('button', { name: /Меню профиля/ }));
+  await user.click(screen.getByRole('button', { name: 'Настройки' }));
   if (tab !== 'Аккаунт') await user.click(screen.getByRole('tab', { name: tab }));
   return screen.getByRole('dialog', { name: 'Настройки' });
 }
@@ -3345,7 +3346,7 @@ describe('App', () => {
     const navigationToggle = screen.getByRole('button', { name: 'Открыть навигацию' });
     const navigation = screen.getByRole('complementary', { name: 'Навигация' });
     const navigationScroll = navigation.querySelector('.navigation-scroll');
-    const accountRow = screen.getByRole('button', { name: 'Выйти' }).closest('.account-row');
+    const accountRow = screen.getByRole('button', { name: /Меню профиля/ }).closest('.account-row');
     expect(navigationScroll?.parentElement).toBe(navigation);
     expect(accountRow?.parentElement).toBe(navigation);
     expect(navigationToggle.getAttribute('aria-expanded')).toBe('false');
@@ -5769,8 +5770,9 @@ describe('App', () => {
     expect(screen.queryByText('Обновление Codex')).toBeNull();
     expect(screen.queryByText('Ресурсы задач Codex')).toBeNull();
 
-    const profile = screen.getByRole('button', { name: /Открыть настройки профиля/ });
+    const profile = screen.getByRole('button', { name: /Меню профиля/ });
     await user.click(profile);
+    await user.click(screen.getByRole('button', { name: 'Настройки' }));
     expect(screen.queryByRole('complementary', { name: 'Статус Codex' })).toBeNull();
     const accountTab = screen.getByRole('tab', { name: 'Аккаунт' });
     expect(document.activeElement).toBe(accountTab);

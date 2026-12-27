@@ -7748,6 +7748,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
     const warnings: string[] = [];
     if (projectPaths.length !== checkedPaths.length)
       warnings.push('Некоторые папки проектов недоступны. Их инструкции не загружены.');
+    let profileName: string | null = null;
     let rateLimits: z.infer<typeof accountRateLimitSchema>[] | null = null;
     let rateLimitReset = publicAutoRateLimitReset(
       repository.getAutoRateLimitReset('unsupported'),
@@ -7778,6 +7779,8 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
             : [publicRateLimit(parsed.rateLimits)];
         if (isChatgptAccount(account.account) && parsed.accountId != null) {
           const fingerprint = accountIdFingerprint(parsed.accountId);
+          profileName =
+            repository.profileSettings().profiles.find((p) => p.id === fingerprint)?.name ?? null;
           const stored = repository.updateAutoRateLimitResetState(fingerprint, {
             availableCount: parsed.rateLimitResetCredits?.availableCount ?? null,
           });
@@ -7864,6 +7867,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
           enabled: skill.enabled,
         })),
       ),
+      profileName,
       rateLimits,
       rateLimitReset,
       usage,
