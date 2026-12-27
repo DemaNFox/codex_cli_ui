@@ -7091,6 +7091,11 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
       );
   };
 
+  // The socket runner is process-scoped. An unresolved receipt inherited at
+  // startup still fences its own thread, but cannot be a start on this runner.
+  const inheritedUnknownIds = new Set(
+    repository.listUnknownQueuedTurns().map((record) => record.id),
+  );
   let profileStatus = '';
   let profileBusy = false;
   let profileAttemptAfter = 0;
@@ -7101,6 +7106,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
   let quotaDuringCheck: Origin | undefined;
   const enqueueProfileResume = (origin: Origin, id: string) => {
     ensureProfileSafe();
+    if (repository.hasUnknownQueuedTurn(origin.threadId)) throw new HttpError(409, 'PROFILE_BUSY');
     const queued = repository.enqueueRateLimitContinuation({
       threadId: origin.threadId,
       originTurnId: origin.turnId,
@@ -7146,7 +7152,14 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
       pendingTurnStarts ||
       repository.countActiveSubagents() ||
       repository.listUnfinishedApprovals().length ||
-      repository.listUnknownQueuedTurns().length ||
+      repository
+        .listUnknownQueuedTurns()
+        .some(
+          (record) =>
+            !inheritedUnknownIds.has(record.id) ||
+            record.threadId === origin?.threadId ||
+            repository.getThread(record.threadId)?.status === 'active',
+        ) ||
       repository.listQueuedTurns().length ||
       unreconciledInterruptedTurns.size ||
       uncertainTurnStartThreads.size ||
@@ -7242,6 +7255,8 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
       const terminal = failed ?? quotaDuringCheck;
       if (terminal?.exhausted) recentlyExhausted.set(source, Date.now() + 15 * 60_000);
       const origin = terminal ?? activeTurnEntries()[0];
+      if (terminal && repository.hasUnknownQueuedTurn(terminal.threadId))
+        throw new HttpError(409, 'PROFILE_BUSY');
       if (terminal) await resourceApplyPromise?.catch(() => undefined);
       ensureProfileSafe(terminal ? undefined : origin);
       if (!command) profileAttemptAfter = Date.now() + 60000;

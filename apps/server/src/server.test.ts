@@ -3479,6 +3479,52 @@ describe('Codex routes', () => {
     );
   });
 
+  it('profile manager keeps historical unknown turns fenced without blocking unrelated enrollment', async () => {
+    const { app, appServer, repository } = await fixture(2, ({ repository, projectPath }) => {
+      const project = repository.createProject({
+        name: 'Demo',
+        path: projectPath,
+        defaultModel: null,
+        defaultReasoningEffort: null,
+        defaultPermissionPreset: 'workspace-write',
+      });
+      const now = new Date().toISOString();
+      repository.upsertThread({
+        id: 'old-thread',
+        projectId: project.id,
+        name: null,
+        preview: '',
+        model: null,
+        status: 'idle',
+        activeTurnId: null,
+        archived: false,
+        instructionSources: [],
+        createdAt: now,
+        updatedAt: now,
+      });
+      seedUnknownQueuedTurn(repository, 'old-thread', '10000000-0000-4000-8000-000000000001');
+    });
+    const session = await login(app);
+    const operation = vi.fn(async () => {});
+    Object.assign(appServer, { profileOperation: operation });
+    const save = () =>
+      app.inject({
+        method: 'POST',
+        url: '/api/system/profiles',
+        headers: session.headers,
+        payload: {
+          action: 'save',
+          source: createHash('sha256').update('private-account-id').digest('hex'),
+          name: 'First',
+        },
+      });
+    expect((await save()).statusCode).toBe(200);
+    expect(repository.hasUnknownQueuedTurn('old-thread')).toBe(true);
+    seedUnknownQueuedTurn(repository, 'old-thread', '10000000-0000-4000-8000-000000000002');
+    expect((await save()).statusCode).toBe(409);
+    expect(operation).toHaveBeenCalledTimes(1);
+    expect(appServer.requests.some((r) => r.method === 'turn/start')).toBe(false);
+  });
   it('profile manager validates identity, session and threshold', async () => {
     const { app, appServer } = await fixture(),
       session = await login(app),
