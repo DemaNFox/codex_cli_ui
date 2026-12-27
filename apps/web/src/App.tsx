@@ -22,6 +22,7 @@ import type {
   UserInputQuestion,
 } from '@codex-web/contracts';
 
+import { AccountProfiles } from './AccountProfiles.js';
 import { ApiError, api } from './api.js';
 import { ClientTokenSettings } from './ClientTokenSettings.js';
 import { ChatSchedulePanel } from './ChatSchedulePanel.js';
@@ -3158,6 +3159,7 @@ function SettingsDialog({
   onTabChange,
   onClose,
   onStartAccountLogin,
+  refreshProfiles,
   onSaveApiKey,
   onApplyCodexUpdate,
   onCheckCodexUpdate,
@@ -3186,6 +3188,7 @@ function SettingsDialog({
   onTabChange: (tab: SettingsTab) => void;
   onClose: () => void;
   onStartAccountLogin: () => void;
+  refreshProfiles: () => Promise<void>;
   onSaveApiKey: (apiKey: string) => Promise<void>;
   onApplyCodexUpdate: () => void;
   onCheckCodexUpdate: () => void;
@@ -3335,6 +3338,11 @@ function SettingsDialog({
               >
                 {capability?.authenticated ? 'Сменить аккаунт' : 'Подключить подписку ChatGPT'}
               </button>
+              <AccountProfiles
+                key={capability?.account?.email ?? 'offline'}
+                csrfToken={csrfToken}
+                refresh={refreshProfiles}
+              />
               <form
                 className="codex-api-key-form"
                 autoComplete="off"
@@ -7112,6 +7120,9 @@ function Workspace({
           onTabChange={setSettingsTab}
           onClose={closeSettings}
           onStartAccountLogin={() => void startAccountLogin()}
+          refreshProfiles={async () => {
+            await refreshCapabilityForThread(threadId);
+          }}
           onSaveApiKey={async (apiKey) => {
             await api.connectCodexApiKey(session.csrfToken, apiKey);
             await refreshCapabilityForThread(threadId);

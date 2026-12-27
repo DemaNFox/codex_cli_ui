@@ -62,6 +62,7 @@ for unit in \
   codex-web-ui-workload.slice; do
   cp -a "infra/systemd/$unit" "$output/infra/systemd/$unit"
 done
+cp -a scripts/profile-preamble.py "$output/scripts/profile-preamble.py"
 cp -a scripts/resource-broker.py "$output/scripts/resource-broker.py"
 cp -a scripts/project-path-broker.py "$output/scripts/project-path-broker.py"
 cp -a scripts/codex-update-broker.py "$output/scripts/codex-update-broker.py"

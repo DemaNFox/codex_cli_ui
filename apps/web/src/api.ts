@@ -1,3 +1,4 @@
+import type { ProfileCommand, ProfileSnapshot } from '@codex-web/contracts';
 import type {
   Attachment,
   AutoRateLimitResetSnapshot,
@@ -348,6 +349,9 @@ async function transcribeAudio(csrfToken: string, file: File): Promise<{ text: s
 }
 
 export const api = {
+  profiles: () => request<ProfileSnapshot>('/api/system/profiles'),
+  updateProfiles: (csrfToken: string, body: ProfileCommand) =>
+    request<ProfileSnapshot>('/api/system/profiles', { csrfToken, body, method: 'POST' }),
   session: () => request<Session>('/api/auth/session'),
   login: (username: string, password: string) =>
     request<Session>('/api/auth/login', { method: 'POST', body: { username, password } }),

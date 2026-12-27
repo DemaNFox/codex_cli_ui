@@ -1,3 +1,4 @@
+import { profileSettingsSchema, type ProfileSettings } from '@codex-web/contracts';
 import type {
   Attachment,
   AutoRateLimitResetSnapshot,
@@ -675,6 +676,9 @@ export class SqliteRepository {
       );
       CREATE INDEX IF NOT EXISTS queued_turns_fifo_idx ON queued_turns(status,id);
 
+      CREATE TABLE IF NOT EXISTS web_profile_settings (
+        id INTEGER PRIMARY KEY CHECK(id=1), settings TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS turn_execution_intents (
         turn_id TEXT PRIMARY KEY,
         thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
@@ -2515,6 +2519,25 @@ export class SqliteRepository {
     );
   }
 
+  profileSettings(): ProfileSettings {
+    const row = this.database
+      .prepare('SELECT settings FROM web_profile_settings WHERE id=1')
+      .get() as { settings: string } | undefined;
+    return row
+      ? profileSettingsSchema.parse(JSON.parse(row.settings))
+      : { enabled: false, threshold: 10, profiles: [] };
+  }
+  saveProfileSettings(settings: ProfileSettings): void {
+    this.database
+      .prepare('INSERT OR REPLACE INTO web_profile_settings(id,settings) VALUES(1,?)')
+      .run(JSON.stringify(profileSettingsSchema.parse(settings)));
+  }
+  hasProfileIntent(turnId: string, threadId: string): boolean {
+    return !!this.database
+      .prepare('SELECT 1 FROM turn_execution_intents WHERE turn_id=? AND thread_id=?')
+      .get(turnId, threadId);
+  }
+
   recordTurnExecutionIntent(
     turnId: string,
     threadId: string,
@@ -2553,6 +2576,7 @@ export class SqliteRepository {
   enqueueRateLimitContinuation(input: {
     threadId: string;
     originTurnId: string;
+    verifiedProfile?: string;
     accountFingerprint?: string | null;
     text: string;
   }): { record: QueuedTurnRecord; created: boolean } | undefined {
@@ -2565,7 +2589,7 @@ export class SqliteRepository {
     const intent = this.database
       .prepare('SELECT * FROM turn_execution_intents WHERE turn_id=? AND thread_id=?')
       .get(input.originTurnId, input.threadId) as TurnExecutionIntentRow | undefined;
-    if (!intent?.account_fingerprint) return undefined;
+    if (!intent || (!intent.account_fingerprint && !input.verifiedProfile)) return undefined;
     const original = JSON.parse(intent.request_json) as StartTurnRequest;
     const request: StartTurnRequest = {
       text: input.text,
@@ -2611,7 +2635,7 @@ export class SqliteRepository {
       const inserted = this.database
         .prepare(
           `INSERT INTO queued_turns(thread_id,idempotency_key,request_hash,request_json,claim_token,status,error_code,dismissed_at,source,origin_turn_id,account_fingerprint,blocked,created_at,updated_at)
-           VALUES(?,?,?,?,?,'queued',NULL,NULL,'rate-limit-continuation',?,?,1,?,?)`,
+           VALUES(?,?,?,?,?,'queued',NULL,NULL,'rate-limit-continuation',?,?,?,?,?)`,
         )
         .run(
           input.threadId,
@@ -2620,7 +2644,8 @@ export class SqliteRepository {
           requestJson,
           claimToken,
           input.originTurnId,
-          input.accountFingerprint ?? intent.account_fingerprint,
+          input.verifiedProfile ?? input.accountFingerprint ?? intent.account_fingerprint,
+          input.verifiedProfile ? 0 : 1,
           now,
           now,
         );

@@ -3479,6 +3479,160 @@ describe('Codex routes', () => {
     );
   });
 
+  it('profile manager validates identity, session and threshold', async () => {
+    const { app, appServer } = await fixture(),
+      session = await login(app),
+      url = '/api/system/profiles';
+    const send = (payload: Record<string, unknown>) =>
+      app.inject({ method: 'POST', url, headers: session.headers, payload });
+    const source = createHash('sha256').update('private-account-id').digest('hex');
+    const operation = vi.fn(async () => {});
+    Object.assign(appServer, { profileOperation: operation });
+    expect((await app.inject({ method: 'GET', url })).statusCode).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url,
+          headers: { cookie: session.cookie },
+          payload: { action: 'save', source, name: 'A' },
+        })
+      ).statusCode,
+    ).toBe(403);
+    const initial = await app.inject({ method: 'GET', url, headers: session.headers });
+    expect(initial.json()).toMatchObject({
+      threshold: 10,
+      enabled: false,
+      profiles: [],
+      active: source,
+      remaining: 75,
+    });
+    expect(initial.body).not.toContain('private-account-id');
+    for (const threshold of [0, 100, 10.5])
+      expect((await send({ action: 'configure', enabled: true, threshold })).statusCode).toBe(400);
+    expect((await send({ action: 'save', source: 'a'.repeat(64), name: 'A' })).statusCode).toBe(
+      409,
+    );
+    expect((await send({ action: 'select', source, target: '../file' })).statusCode).toBe(400);
+    expect(operation).not.toHaveBeenCalled();
+    expect((await send({ action: 'save', source, name: 'A' })).json()).toMatchObject({
+      profiles: [{ id: source, name: 'A' }],
+    });
+    expect(
+      (await send({ action: 'configure', enabled: true, threshold: 17 })).json(),
+    ).toMatchObject({ enabled: true, threshold: 17 });
+  });
+  it.each(['manual', 'auto', 'mismatch', 'fallback', 'quota'])(
+    'profile manager %s continues only after interrupt and verified target',
+    async (mode) => {
+      const { app, appServer, repository, projectPath } = await fixture();
+      const session = await login(app);
+      const project = await createProject(app, projectPath, session.headers);
+      const threadId = await createThread(app, project.id, session.headers);
+      const source = createHash('sha256').update('private-account-id').digest('hex');
+      const target = createHash('sha256').update('second-id').digest('hex');
+      const operation = vi.fn(async () => {
+        appServer.generation++;
+        appServer.rateLimitsResponse = {
+          accountId:
+            mode === 'mismatch'
+              ? 'wrong'
+              : mode === 'fallback' && operation.mock.calls.length === 2
+                ? 'private-account-id'
+                : 'second-id',
+          ordinaryUsageAllowed: true,
+          rateLimits: { primary: { usedPercent: mode === 'fallback' ? 95 : 1 } },
+        };
+      });
+      Object.assign(appServer, { profileOperation: operation });
+      repository.saveProfileSettings({
+        enabled: ['auto', 'quota', 'fallback'].includes(mode),
+        threshold: 10,
+        profiles: [
+          { id: source, name: 'A' },
+          { id: target, name: 'B' },
+        ],
+      });
+      const result = await app.inject({
+        method: 'POST',
+        url: '/api/threads/' + threadId + '/turns',
+        headers: session.headers,
+        payload: { text: 'Original', idempotencyKey: '09000000-0000-4000-8000-000000000001' },
+      });
+      expect(result.statusCode).toBe(202);
+      const notify = () =>
+        appServer.emit({ method: 'account/rateLimits/updated', params: { rateLimits: {} } });
+      const count = (method: string) =>
+        appServer.requests.filter((r) => r.method === method).length;
+      if (['auto', 'quota', 'fallback'].includes(mode)) {
+        notify();
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(count('turn/interrupt')).toBe(0);
+        appServer.rateLimitsResponse = {
+          accountId: 'private-account-id',
+          ordinaryUsageAllowed: true,
+          rateLimits: { primary: { usedPercent: 1 }, secondary: { usedPercent: 90 } },
+        };
+        notify();
+        notify();
+      }
+      if (mode === 'quota') {
+        appServer.setThreadStatus(threadId, 'idle');
+        appServer.emit({
+          method: 'turn/completed',
+          params: {
+            threadId,
+            turn: {
+              id: 'turn-1',
+              status: 'failed',
+              error: { codexErrorInfo: 'usageLimitExceeded' },
+            },
+          },
+        });
+        await vi.waitFor(() => expect(count('turn/start')).toBe(2));
+        expect(count('turn/interrupt')).toBe(0);
+        return;
+      }
+      const pending =
+        mode === 'auto' || mode === 'fallback'
+          ? null
+          : app
+              .inject({
+                method: 'POST',
+                url: '/api/system/profiles',
+                headers: session.headers,
+                payload: { action: 'select', source, target },
+              })
+              .then((r) => r.statusCode);
+      await vi.waitFor(() => expect(count('turn/interrupt')).toBe(1));
+      expect(operation).not.toHaveBeenCalled();
+      appServer.setThreadStatus(threadId, 'idle');
+      appServer.emit({
+        method: 'turn/completed',
+        params: { threadId, turn: { id: 'turn-1', status: 'interrupted' } },
+      });
+      if (mode === 'mismatch') {
+        expect(await pending).toBe(409);
+        expect(operation).toHaveBeenCalledTimes(1);
+        expect(count('turn/start')).toBe(1);
+        expect(repository.listQueuedTurns()).toEqual([]);
+        return;
+      }
+      if (pending) expect(await pending).toBe(200);
+      await vi.waitFor(() => expect(count('turn/start')).toBe(2));
+      if (mode === 'fallback')
+        expect(operation).toHaveBeenLastCalledWith({
+          action: 'select',
+          source: target,
+          target: source,
+        });
+      else expect(operation).toHaveBeenCalledExactlyOnceWith({ action: 'select', source, target });
+      expect(
+        appServer.requests.filter((r) => r.method === 'turn/start').at(-1)?.params,
+      ).toMatchObject({ threadId });
+      expect(repository.listQueuedTurns()).toEqual([]);
+    },
+  );
   it('blocks a new root turn before Codex can fall back to paid credits', async () => {
     const { app, appServer, projectPath } = await fixture();
     const session = await login(app);
