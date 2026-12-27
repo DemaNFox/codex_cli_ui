@@ -3199,3 +3199,38 @@ button:disabled {
   background: var(--surface, #20262c);
   padding: 0.45rem;
 }
+
+.profile-panel {
+  min-inline-size: 0;
+  margin: 1rem 0;
+  padding: 1rem;
+  border: 1px solid currentColor;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.profile-panel legend {
+  font-weight: 600;
+  padding-inline: 0.4rem;
+}
+.profile-panel p {
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+.profile-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin: 0.75rem 0;
+}
+.profile-row strong {
+  margin-inline-end: auto;
+}
+.profile-row input,
+.profile-row button {
+  min-width: 0;
+  max-width: 100%;
+}
+.profile-row input[type='number'] {
+  width: 5rem;
+}

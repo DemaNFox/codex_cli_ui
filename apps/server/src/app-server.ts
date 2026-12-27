@@ -51,7 +51,13 @@ export interface AppServerInbound {
   readonly id?: RpcId;
 }
 
+export interface ProfileOperation {
+  action: 'save' | 'select' | 'remove';
+  source: string;
+  target: string;
+}
 export interface AppServerClient {
+  profileOperation?(command: ProfileOperation): Promise<void>;
   readonly ready: boolean;
   readonly generation: number;
   start(): Promise<void>;
@@ -485,21 +491,71 @@ export class CodexAppServerSocketClient implements AppServerClient {
     this.write({ id, error: { code, message } });
   }
 
-  private async connectAndInitialize(): Promise<void> {
-    if (this.socket) return;
-    const socket = createConnection(this.options.socketPath);
-    await new Promise<void>((resolve, reject) => {
-      const onConnect = () => {
-        socket.off('error', onError);
-        resolve();
-      };
-      const onError = (error: Error) => {
-        socket.off('connect', onConnect);
-        reject(error);
-      };
-      socket.once('connect', onConnect);
-      socket.once('error', onError);
-    });
+  async profileOperation(command: ProfileOperation): Promise<void> {
+    if (!this.ready || this.stopping) throw new Error('APP_SERVER_UNAVAILABLE');
+    await this.stop();
+    this.stopping = false;
+    try {
+      await this.connectAndInitialize(command);
+    } catch (error) {
+      if (!this.ready) this.scheduleRestart();
+      throw error;
+    }
+  }
+
+  // MaxConnections=1 can briefly reject a connection while systemd reaps the
+  // previous unit. Only retry the greeting, never replay a profile mutation.
+  private async openProfileSocket(): Promise<Socket> {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const socket = createConnection(this.options.socketPath);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => socket.destroy(), 5000);
+          const fail = () => {
+            clearTimeout(timer);
+            reject(new Error('PROFILE_RUNNER_UNAVAILABLE'));
+          };
+          socket.once('close', fail);
+          socket.on('error', () => socket.destroy());
+          socket.once('data', (data: Buffer) => {
+            clearTimeout(timer);
+            socket.off('close', fail);
+            if (data.toString() === '?') resolve();
+            else fail();
+          });
+          socket.write('!');
+        });
+        return socket;
+      } catch (error) {
+        socket.destroy();
+        if (attempt === 4 || this.stopping) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+      }
+    }
+    throw new Error('PROFILE_RUNNER_UNAVAILABLE');
+  }
+
+  private async connectAndInitialize(command?: ProfileOperation): Promise<void> {
+    if (this.socket) {
+      if (command) throw new Error('PROFILE_BUSY');
+      return;
+    }
+    const socket = command
+      ? await this.openProfileSocket()
+      : createConnection(this.options.socketPath);
+    if (!command)
+      await new Promise<void>((resolve, reject) => {
+        const onConnect = () => {
+          socket.off('error', onError);
+          resolve();
+        };
+        const onError = (error: Error) => {
+          socket.off('connect', onConnect);
+          reject(error);
+        };
+        socket.once('connect', onConnect);
+        socket.once('error', onError);
+      });
     socket.on('error', () => undefined);
     this.socket = socket;
     this.initialized = false;
@@ -527,7 +583,9 @@ export class CodexAppServerSocketClient implements AppServerClient {
       }
     });
 
+    let accepted = true;
     try {
+      if (command) accepted = (await this.sendRequest('web/profile', command)) === true;
       await this.sendRequest('initialize', INITIALIZE_PARAMS);
       this.write(INITIALIZED_NOTIFICATION);
       this.initialized = true;
@@ -542,6 +600,7 @@ export class CodexAppServerSocketClient implements AppServerClient {
       this.rejectAll(new Error('APP_SERVER_INITIALIZE_FAILED'));
       throw error;
     }
+    if (!accepted) throw new Error('PROFILE_REJECTED');
   }
 
   private scheduleRestart(): void {

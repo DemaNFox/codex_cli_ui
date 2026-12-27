@@ -1,4 +1,7 @@
 import {
+  profileCommandSchema,
+  type ProfileCommand,
+  type ProfileSnapshot,
   accountRateLimitSchema,
   accountUsageSchema,
   autoRateLimitResetSnapshotSchema,
@@ -2856,6 +2859,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
     }
     if (message.id === undefined && message.method === 'account/rateLimits/updated') {
       paidCreditFallbackInterlocked = false;
+      if (activeTurns.size) tryAutoProfile();
       requestQueuedTurnDispatch();
       if (repository.hasBlockedRateLimitContinuations()) requestRateLimitRecovery();
       return;
@@ -3118,6 +3122,19 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
         activeTurnIdForThread(normalized.threadId);
       runtimeTurnEvent = currentTurnId === null || currentTurnId === normalized.turnId;
       const quotaError = limitErrorCode(message);
+      const handingOff =
+        runtimeTurnEvent &&
+        waitingForStop?.threadId === normalized.threadId &&
+        waitingForStop.turnId === normalized.turnId;
+      const interrupted = handingOff && terminalPushStatus(message) === 'interrupted';
+      const recoverProfile =
+        quotaError &&
+        runtimeTurnEvent &&
+        (!accountLoginInterlocked || profileBusy) &&
+        appServer.profileOperation &&
+        repository.profileSettings().enabled &&
+        repository.profileSettings().profiles.length > 1 &&
+        repository.hasProfileIntent(normalized.turnId, normalized.threadId);
       const continuation =
         quotaError && runtimeTurnEvent
           ? repository.enqueueRateLimitContinuation({
@@ -3126,6 +3143,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
               text: 'Лимит Codex восстановлен. Продолжи незавершённую работу с того места, где остановился.',
             })
           : undefined;
+      if (handingOff) waitingForStop?.finish(interrupted || !!(recoverProfile && !continuation));
       if (continuation) {
         rateLimitRecoveryInterlocked = true;
         if (continuation.created)
@@ -3135,7 +3153,17 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
             errorCode: quotaError,
           });
         requestRateLimitRecovery();
-      } else repository.deleteTurnExecutionIntent(normalized.turnId, normalized.threadId);
+      } else if (recoverProfile) {
+        const failure = {
+          threadId: normalized.threadId,
+          turnId: normalized.turnId,
+          exhausted: quotaError === 'usageLimitExceeded',
+        };
+        if (profileBusy) {
+          quotaDuringCheck = failure;
+        } else tryAutoProfile(failure);
+      } else if (!interrupted)
+        repository.deleteTurnExecutionIntent(normalized.turnId, normalized.threadId);
       activeTurns.delete(`${normalized.threadId}:${normalized.turnId}`);
       const treeBusy = repository.countActiveSubagentsForRoot(normalized.threadId) > 0;
       if (runtimeTurnEvent) clearNativeActive(normalized.threadId);
@@ -3281,7 +3309,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
         appendInteractionTerminal(approval, 'cancelled');
     }
     approvalGenerations.clear();
-    if (accountLoginInterlocked && !apiKeyLoginOutcomeUnknown)
+    if (!profileBusy && accountLoginInterlocked && !apiKeyLoginOutcomeUnknown)
       setTerminalAccountLogin('failed', 'Connection to Codex was lost.');
 
     for (const rootThreadId of affectedRoots) {
@@ -3399,6 +3427,9 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
   });
   app.addHook('onClose', async () => {
     serverClosing = true;
+    clearInterval(profileTimer);
+    waitingForStop?.finish(false);
+    await profileJob;
     if (scheduleTimer) clearInterval(scheduleTimer);
     await scheduleToolSocket?.close();
     if (resourceStartupRetry) clearTimeout(resourceStartupRetry);
@@ -3435,7 +3466,11 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
         activeExecutionUnits: activeTurnCount + pendingTurnStarts + activeSubagents,
         pendingTurnStarts,
         idle:
-          requested && activeTurnCount === 0 && pendingTurnStarts === 0 && activeSubagents === 0,
+          requested &&
+          !profileBusy &&
+          activeTurnCount === 0 &&
+          pendingTurnStarts === 0 &&
+          activeSubagents === 0,
       },
       resources: { state: repository.getResourceLimits().state },
       codexVersion: config.codexVersionPin,
@@ -5437,7 +5472,13 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
           ),
         }),
       );
-      if (!repository.completeQueuedTurn(claimed.id, result.turn.id, resetAccountFingerprint))
+      // A verified handoff binds this dispatch only. Do not opt the destination
+      // into reset recovery when it has no enabled reset preference.
+      const recoveryBinding =
+        resetAccountFingerprint && repository.getAutoRateLimitReset(resetAccountFingerprint).enabled
+          ? resetAccountFingerprint
+          : null;
+      if (!repository.completeQueuedTurn(claimed.id, result.turn.id, recoveryBinding))
         throw new HttpError(409, 'IDEMPOTENCY_OUTCOME_UNKNOWN');
       const scheduledRun = schedules.runForQueuedTurn(claimed.id);
       if (scheduledRun) schedules.started(claimed.id, result.turn.id);
@@ -6794,6 +6835,7 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
     const id = parseId(request);
     const thread = repository.getThread(id);
     if (!thread) throw new HttpError(404, 'THREAD_NOT_FOUND');
+    if (profileBusy) throw new HttpError(409, 'PROFILE_BUSY');
     const input = steerTurnRequestSchema.parse(request.body);
     if (new Set(input.attachmentIds).size !== input.attachmentIds.length)
       throw new HttpError(400, 'ATTACHMENT_IDS_DUPLICATED');
@@ -6881,6 +6923,8 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
     const thread = repository.getThread(id);
     if (!thread) throw new HttpError(404, 'THREAD_NOT_FOUND');
     const input = interruptBodySchema.parse(request.body);
+    if (waitingForStop?.threadId === id && waitingForStop.turnId === input.turnId)
+      waitingForStop.finish(false);
     try {
       await appServer.request('turn/interrupt', { threadId: id, turnId: input.turnId });
     } catch (error) {
@@ -7105,11 +7149,305 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
       );
   };
 
+  let profileStatus = '';
+  let profileBusy = false;
+  let profileAttemptAfter = 0;
+  const recentlyExhausted = new Map<string, number>();
+  type Origin = { threadId: string; turnId: string; exhausted?: boolean };
+  let waitingForStop: (Origin & { finish: (ok: boolean) => void }) | undefined;
+  let profileJob: Promise<void> | undefined;
+  let quotaDuringCheck: Origin | undefined;
+  const enqueueProfileResume = (origin: Origin, id: string) => {
+    ensureProfileSafe();
+    const queued = repository.enqueueRateLimitContinuation({
+      threadId: origin.threadId,
+      originTurnId: origin.turnId,
+      verifiedProfile: id,
+      text: 'Продолжи незавершённую задачу после смены профиля. Сначала проверь состояние файлов, процессов и внешних действий. Не повторяй выполненные команды и операции с неизвестным результатом.',
+    });
+    if (!queued?.created) throw new HttpError(409, 'PROFILE_CONTINUATION_FAILED');
+  };
+  const profileIdentity = async () => {
+    const { account, limits } = await readRateLimitContext();
+    if (!isChatgptAccount(account.account) || !limits.accountId)
+      throw new HttpError(409, 'PROFILE_CHATGPT_REQUIRED');
+    const quota = limits.rateLimitsByLimitId?.codex ?? limits.rateLimits;
+    const windows = [quota.primary, quota.secondary].filter((w) => w != null);
+    return {
+      id: accountIdFingerprint(limits.accountId),
+      remaining: windows.length ? 100 - Math.max(...windows.map((w) => w.usedPercent)) : null,
+      available:
+        limits.ordinaryUsageAllowed === true &&
+        !quota.spendControlReached &&
+        !quota.rateLimitReachedType &&
+        paidCreditFallbackState(limits, null) === 'safe',
+    };
+  };
+  const profileSnapshot = async (): Promise<ProfileSnapshot> => {
+    const current = appServer.profileOperation ? await profileIdentity().catch(() => null) : null;
+    return {
+      ...repository.profileSettings(),
+      active: current?.id ?? null,
+      remaining: current?.remaining ?? null,
+      status: profileStatus,
+      supported: !!appServer.profileOperation,
+    };
+  };
+  const ensureProfileSafe = (origin?: Origin) => {
+    if (
+      serverClosing ||
+      !appServer.ready ||
+      codexUpdateInterlocked ||
+      upgradeDrainRequested() ||
+      rateLimitRecoveryInterlocked ||
+      pendingThreadStarts ||
+      pendingTurnStarts ||
+      repository.countActiveSubagents() ||
+      repository.listUnfinishedApprovals().length ||
+      repository.listUnknownQueuedTurns().length ||
+      repository.listQueuedTurns().length ||
+      unreconciledInterruptedTurns.size ||
+      uncertainTurnStartThreads.size ||
+      activeTranscriptions ||
+      resourceApplyPromise ||
+      (origin
+        ? activeRootCount() !== 1 ||
+          activeTurnIdForThread(origin.threadId) !== origin.turnId ||
+          !repository.hasProfileIntent(origin.turnId, origin.threadId)
+        : resourceWorkActive())
+    )
+      throw new HttpError(
+        409,
+        'PROFILE_BUSY',
+        'Дождитесь завершения параллельных задач, очереди и подтверждений.',
+      );
+  };
+  const stopForProfile = async (origin: Origin) => {
+    let timer: NodeJS.Timeout | undefined;
+    const stopped = new Promise<boolean>((resolve) => {
+      waitingForStop = { ...origin, finish: resolve };
+      timer = setTimeout(() => resolve(false), 30000);
+    });
+    try {
+      await appServer.request('turn/interrupt', origin);
+      if (!(await stopped)) throw new HttpError(409, 'PROFILE_STOP_UNCONFIRMED');
+    } finally {
+      clearTimeout(timer);
+      waitingForStop = undefined;
+    }
+  };
+  const changeProfile = async (command: ProfileCommand | undefined, failed?: Origin) => {
+    if (!appServer.profileOperation) throw new HttpError(409, 'PROFILE_RUNNER_REQUIRED');
+    if (profileBusy || accountLoginInterlocked) throw new HttpError(409, 'PROFILE_BUSY');
+    const settings = repository.profileSettings();
+    if (command?.action === 'configure') {
+      repository.saveProfileSettings({
+        ...settings,
+        enabled: command.enabled,
+        threshold: command.threshold,
+      });
+      profileAttemptAfter = 0;
+      profileStatus = 'Настройки профилей сохранены.';
+      repository.audit('profile.configure', 'succeeded', {
+        enabled: command.enabled,
+        threshold: command.threshold,
+      });
+      return;
+    }
+    if (
+      !command &&
+      (!settings.enabled ||
+        settings.profiles.length < 2 ||
+        (!failed && Date.now() < profileAttemptAfter))
+    )
+      return;
+    profileBusy = true;
+    accountLoginInterlocked = true;
+    try {
+      const current = await profileIdentity();
+      const source = current.id;
+      if (command && source !== command.source) throw new HttpError(409, 'PROFILE_STALE');
+      const enrolled = settings.profiles.some((p) => p.id === source);
+      if (
+        !command &&
+        (!enrolled ||
+          (!(failed ?? quotaDuringCheck)?.exhausted &&
+            (current.remaining === null || current.remaining > settings.threshold)))
+      )
+        return;
+      if (command?.action === 'save' || command?.action === 'remove') {
+        ensureProfileSafe();
+        const target = command.action === 'save' ? source : command.target;
+        const profiles = settings.profiles.filter((p) => p.id !== target);
+        if (command.action === 'save') profiles.push({ id: source, name: command.name });
+        else if (target === source || profiles.length === settings.profiles.length)
+          throw new HttpError(409, 'PROFILE_INVALID');
+        if (profiles.length > 32) throw new HttpError(409, 'PROFILE_CAPACITY');
+        await appServer.profileOperation({ action: command.action, source, target });
+        repository.saveProfileSettings({ ...settings, profiles });
+        profileStatus = command.action === 'save' ? 'Профиль сохранён.' : 'Профиль удалён.';
+        repository.audit('profile.' + command.action, 'succeeded', {});
+        return;
+      }
+      if (!enrolled)
+        throw new HttpError(409, 'PROFILE_SAVE_FIRST', 'Сначала сохраните текущий профиль.');
+      const index = settings.profiles.findIndex((p) => p.id === source);
+      const candidates = [
+        ...settings.profiles.slice(index + 1),
+        ...settings.profiles.slice(0, index),
+      ].filter((p) => !command || p.id === command.target);
+      if (!candidates.length) throw new HttpError(409, 'PROFILE_INVALID');
+      const terminal = failed ?? quotaDuringCheck;
+      if (terminal?.exhausted) recentlyExhausted.set(source, Date.now() + 15 * 60_000);
+      const origin = terminal ?? activeTurnEntries()[0];
+      if (terminal) await resourceApplyPromise?.catch(() => undefined);
+      ensureProfileSafe(terminal ? undefined : origin);
+      if (!command) profileAttemptAfter = Date.now() + 60000;
+      if (origin && !terminal) {
+        profileStatus = 'Ожидаем остановки текущего шага…';
+        await stopForProfile(origin);
+        await resourceApplyPromise?.catch(() => undefined);
+      }
+      ensureProfileSafe();
+      let previous = source;
+      const fallback = async () => {
+        if (previous !== source) {
+          ensureProfileSafe();
+          await appServer.profileOperation!({ action: 'select', source: previous, target: source });
+        }
+        const restored = await profileIdentity();
+        if (restored.id !== source) throw new HttpError(409, 'PROFILE_MISMATCH');
+        if (
+          origin &&
+          !terminal &&
+          !quotaDuringCheck &&
+          restored.available &&
+          restored.remaining !== null &&
+          restored.remaining > 0
+        ) {
+          enqueueProfileResume(origin, source);
+          profileAttemptAfter = Date.now() + 15 * 60000;
+          profileStatus = 'Нет подходящего профиля. Задача продолжена на прежнем аккаунте.';
+          repository.audit('profile.fallback', 'succeeded', {});
+          return;
+        }
+        throw new HttpError(409, 'PROFILE_EXHAUSTED');
+      };
+      for (const candidate of candidates) {
+        if (!command && (recentlyExhausted.get(candidate.id) ?? 0) > Date.now()) continue;
+        ensureProfileSafe();
+        try {
+          await appServer.profileOperation({
+            action: 'select',
+            source: previous,
+            target: candidate.id,
+          });
+        } catch (error) {
+          if (error instanceof Error && error.message === 'PROFILE_REJECTED' && appServer.ready) {
+            if (!command) continue;
+            if (origin) return await fallback();
+          }
+          throw error;
+        }
+        previous = candidate.id;
+        const confirmed = await profileIdentity().catch(() => null);
+        if (!confirmed) return await fallback();
+        if (confirmed.id !== previous) throw new HttpError(409, 'PROFILE_MISMATCH');
+        if (
+          !command &&
+          (!confirmed.available ||
+            confirmed.remaining === null ||
+            confirmed.remaining <= settings.threshold)
+        )
+          continue;
+        if (origin) {
+          if (!confirmed.available || !confirmed.remaining) return await fallback();
+          enqueueProfileResume(origin, confirmed.id);
+        }
+        profileStatus = origin
+          ? 'Профиль сменён. Продолжение поставлено в очередь.'
+          : 'Профиль сменён.';
+        repository.audit('profile.select', 'succeeded', { automatic: !command, resumed: !!origin });
+        return;
+      }
+      return await fallback();
+    } catch (error) {
+      profileStatus =
+        'Переключение не завершено. Проверьте активный профиль, лимиты и состояние задачи.';
+      repository.audit('profile.operation', 'failed', {});
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(409, 'PROFILE_UNAVAILABLE', profileStatus);
+    } finally {
+      accountLoginInterlocked = false;
+      profileBusy = false;
+      if (quotaDuringCheck) {
+        repository.deleteTurnExecutionIntent(quotaDuringCheck.turnId, quotaDuringCheck.threadId);
+        quotaDuringCheck = undefined;
+      }
+      requestQueuedTurnDispatch();
+    }
+  };
+  const tryAutoProfile = (failed?: Origin) => {
+    if (
+      serverClosing ||
+      profileBusy ||
+      profileJob ||
+      accountLoginInterlocked ||
+      !appServer.profileOperation ||
+      !repository.profileSettings().enabled
+    )
+      return;
+    profileJob = changeProfile(undefined, failed)
+      .catch(() => {
+        profileAttemptAfter = Date.now() + 60000;
+      })
+      .finally(() => {
+        if (failed) repository.deleteTurnExecutionIntent(failed.turnId, failed.threadId);
+        profileJob = undefined;
+      });
+  };
+  const profileTimer = setInterval(() => {
+    if (activeTurns.size) tryAutoProfile();
+  }, 30000);
+  profileTimer.unref();
+  app.get('/api/system/profiles', async (request) => {
+    auth.authenticate(request);
+    return profileSnapshot();
+  });
+  app.post('/api/system/profiles', async (request) => {
+    csrfGuard(auth, request);
+    await changeProfile(profileCommandSchema.parse(request.body));
+    return profileSnapshot();
+  });
+
+  // Persist the newest refresh token before a device login replaces auth.json.
+  const preserveEnrolledProfile = async () => {
+    if (!appServer.profileOperation || !repository.profileSettings().profiles.length) return;
+    accountLoginInterlocked = true;
+    try {
+      const account = accountResponseSchema.parse(
+        await appServer.request('account/read', { refreshToken: false }),
+      );
+      if (!isChatgptAccount(account.account)) return;
+      const { id } = await profileIdentity();
+      if (repository.profileSettings().profiles.some((p) => p.id === id)) {
+        ensureProfileSafe();
+        await appServer.profileOperation({ action: 'save', source: id, target: id });
+      }
+    } finally {
+      accountLoginInterlocked = false;
+    }
+  };
+
   app.post('/api/system/codex-account/api-key', async (request) => {
     csrfGuard(auth, request);
     const input = codexApiKeyLoginRequestSchema.safeParse(request.body);
     if (!input.success) throw new HttpError(400, 'INVALID_API_KEY');
     requireAccountLoginIdle();
+    if (appServer.profileOperation && repository.profileSettings().profiles.length) {
+      await preserveEnrolledProfile();
+      requireAccountLoginIdle();
+    }
     accountLoginInterlocked = true;
     apiKeyLoginOutcomeUnknown = false;
     accountLogin = codexAccountLoginSchema.parse({
@@ -7169,6 +7507,10 @@ export async function buildServer(dependencies: ServerDependencies): Promise<Fas
     csrfGuard(auth, request);
     const input = codexAccountLoginRequestSchema.parse(request.body);
     requireAccountLoginIdle();
+    if (appServer.profileOperation && repository.profileSettings().profiles.length) {
+      await preserveEnrolledProfile();
+      requireAccountLoginIdle();
+    }
 
     accountLoginInterlocked = true;
     accountLoginStartInFlight = true;

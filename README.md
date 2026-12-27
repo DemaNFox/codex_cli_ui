@@ -172,6 +172,12 @@ tool-output content.
 Status: the portable release has been deployed and verified on an Ubuntu reference host. A new host still
 requires its own HTTPS endpoint, bounded storage and server-local login secrets.
 
+### ChatGPT profiles on Ubuntu
+
+In Settings → Account, save the current ChatGPT profile, sign in to another personal account with the existing device flow, then save that profile as well. Up to 32 saved profiles share the runner's local threads, project memory, settings and files. Only enroll identities allowed to see the same content. This does not merge ChatGPT cloud data. The runner requires a private file-backed Codex login. Protect its entire CODEX_HOME, including the .web-profiles directory, as credential material.
+
+Manual selection supports idle switching and continuation of one active task. Automatic selection is opt-in. The default remaining threshold is 10% (1–99%) for either primary or secondary Codex window. The service checks limit notifications and polls during work. It checks candidates in saved order and excludes API keys. Parallel activity, approvals, pending starts and queue uncertainty delay the handoff. A switch interrupts the current step and queues a new turn in the same thread after confirming the new account. Tools do not migrate mid-command. Check external effects after interruption or an uncertain outcome. If all candidates are low and the original still has included usage, the service resumes there and backs off for 15 minutes. Reauthenticate expired profiles through the device flow. Removing an inactive profile deletes the local saved copy.
+
 ## Architecture
 
 ```text

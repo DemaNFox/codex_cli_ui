@@ -619,3 +619,35 @@ export const capabilitySchema = z.object({
   warnings: z.array(z.string()),
 });
 export type Capability = z.infer<typeof capabilitySchema>;
+
+const profileId = z.string().regex(/^[a-f0-9]{64}$/);
+export const profileSettingsSchema = z.object({
+  enabled: z.boolean(),
+  threshold: z.number().int().min(1).max(99),
+  profiles: z.array(z.object({ id: profileId, name: z.string().trim().min(1).max(48) })).max(32),
+});
+export type ProfileSettings = z.infer<typeof profileSettingsSchema>;
+export const profileCommandSchema = z.discriminatedUnion('action', [
+  z
+    .object({
+      action: z.literal('configure'),
+      enabled: z.boolean(),
+      threshold: profileSettingsSchema.shape.threshold,
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('save'),
+      name: profileSettingsSchema.shape.profiles.element.shape.name,
+      source: profileId,
+    })
+    .strict(),
+  z.object({ action: z.enum(['remove', 'select']), source: profileId, target: profileId }).strict(),
+]);
+export type ProfileCommand = z.infer<typeof profileCommandSchema>;
+export type ProfileSnapshot = ProfileSettings & {
+  active: string | null;
+  remaining: number | null;
+  status: string;
+  supported: boolean;
+};

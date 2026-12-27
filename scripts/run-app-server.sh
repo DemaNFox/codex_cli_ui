@@ -27,4 +27,7 @@ actual_version=$($CODEX_BIN --version)
 [[ $actual_version == "$CODEX_WEB_CODEX_VERSION_PIN" ]] || \
   die "Codex version mismatch: expected $CODEX_WEB_CODEX_VERSION_PIN"
 
+if [[ -S /dev/stdin && -f /opt/codex-web-ui/current/scripts/profile-preamble.py ]]; then
+  /usr/bin/python3 -I /opt/codex-web-ui/current/scripts/profile-preamble.py
+fi
 exec "$CODEX_BIN" app-server --listen stdio://
