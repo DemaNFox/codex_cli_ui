@@ -5807,7 +5807,9 @@ describe('App', () => {
 
     fireEvent.change(composer, { target: { value: '$multi' } });
     const palette = screen.getByRole('listbox', { name: 'Skills Codex' });
-    await user.click(within(palette).getByRole('option', { name: /multi-agent-orchestrator/ }));
+    await user.click(
+      await within(palette).findByRole('option', { name: /multi-agent-orchestrator/ }),
+    );
     expect(composer.value).toBe('$multi-agent-orchestrator ');
     expect(
       fetchMock.mock.calls.some(([input]) => requestUrl(input) === '/api/threads/thread-1/turns'),
