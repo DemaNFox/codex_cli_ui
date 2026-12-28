@@ -1,6 +1,6 @@
 ---
 name: multi-agent-orchestrator
-description: Orchestrate non-trivial repository work through bounded context, risk/cost-aware model routing, external verification, reusable project intelligence, and evidence-gated optimization. Use for substantial features, bug fixes, refactors, migrations, investigations, reviews, or explicitly delegated multi-agent work; skip the full runtime only for genuinely trivial R0 changes.
+description: Coordinate non-trivial repository work. For complex tasks, explicitly split the work and launch subagents for independent work or review. Use for substantial features, bug fixes, refactors, migrations, investigations, reviews, or explicitly delegated multi-agent work; skip the full runtime only for genuinely trivial R0 changes.
 ---
 
 # Self-Optimizing Orchestration Runtime
@@ -25,7 +25,16 @@ Classify the request before loading detailed protocols.
 - **R0 — direct path:** one obvious, local, reversible change; no meaningful dependency, behavior, data, security, or rollout risk. Make the change cheaply and run a focused check. Do not create runtime ceremony.
 - **R1–R3 — runtime path:** multi-file work, unclear diagnosis, behavioral changes, dependency or schema impact, broad blast radius, migrations, security-sensitive work, or anything requiring decomposition/review.
 
-Subagents are optional execution resources, not the definition of orchestration. Use them only when clean ownership, parallelism, specialization, or independent review improves expected total cost. Keep tightly coupled critical-path work local.
+## Required delegation for complex tasks
+
+This instruction explicitly requires the lead agent to launch subagents for complex tasks. Apply it on Desktop and server, including after a handoff, resume or scope increase. Treat R2–R3 work as complex. Also apply this rule to multi-component investigations, long-running goals with multiple acceptance checks and tasks with independent workstreams, regardless of initial risk rating. Keep simple R1 work local unless delegation is requested.
+
+- At the first safe opportunity, split the task into bounded assignments and actually launch at least one subagent using the session's native controls. Run independent assignments in parallel when capacity permits. Planning roles or loading this skill alone does not count.
+- Keep shared decisions and integration with the lead. Give each worker a specific question, scope, constraints and expected evidence. Workers must not recursively delegate unless explicitly assigned coordination.
+- Keep a single authorized executor for live changes and external effects. When writes must be serialized, delegate read-only analysis, test design or independent review. For R2–R3, obtain an independent review from an agent who did not implement the change before acceptance.
+- On resume, check prior assignments, results and outstanding effects first. Reuse active workers where possible and delegate only unfinished work. Never repeat completed actions just to meet a delegation target.
+- If the user or higher-priority instructions prohibit delegation, tools are unavailable, or no safe bounded assignment exists, state the concrete limitation. Continue only permitted work, retry when capacity returns and flag any missing independent verification.
+- Check returned evidence before accepting the work. Record actual worker IDs, assignments, findings and acceptance decisions in the task ledger when available. Report delegated work or the reason it could not run.
 
 ## Runtime loop
 
