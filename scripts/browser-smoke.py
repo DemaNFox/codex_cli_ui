@@ -97,7 +97,7 @@ def main() -> int:
         "warning": None,
     }
 
-    task = dict(threadId="t1", project="Test", revision=0, entries=[], owner="server", goal=None)
+    task = dict(threadId="t1", project="Test", profile="read-only", revision=0, entries=[], owner="server", goal=None)
     automatic = False
     def api(route: Route) -> None:
         nonlocal automatic
@@ -1540,13 +1540,14 @@ def main() -> int:
             page.get_by_text("Цель и передача", exact=False).first.click()
             page.get_by_label("Цель и условия завершения").wait_for()
             page.screenshot(path="goal.png")
-            page.locator(".chat-schedule > button").first.click()
+            page.keyboard.press("Escape")
             page.locator(".chat-schedule > button").last.click()
             page.screenshot(path="schedule.png")
             for width in (320,390,540,768,821,1024,1280):
                 size(width)
                 for selector in (".chat-toolbar",".composer-controls",".chat-schedule"):
                     assert page.locator(selector).evaluate("e=>e.scrollWidth<=e.clientWidth+1"), (width,selector)
+            page.keyboard.press("Escape")
             size(1440)
             page.locator(".profile-button").click()
             page.locator(".account-popover").get_by_role("button", name="Настройки").click()
@@ -1650,8 +1651,16 @@ def main() -> int:
         if os.environ.get("CODEX_WEB_TASK_ONLY") == "1":
             page.set_default_timeout(5000)
             page.get_by_text("Цель и передача", exact=False).first.click()
-            page.get_by_label("Цель и условия завершения").fill("Проверить историю")
+            assert page.request.get(BASE_URL + "/codex-server.svg").ok
+            assert page.locator('link[rel="icon"][href="/codex-server.svg"]').count() == 1
+            page.get_by_label("Цель и условия завершения").fill("Проверить историю и сверить состояние проекта. " * 20)
+            page.set_viewport_size({"width": 1320, "height": 860})
             page.get_by_role("button", name="Запустить цель").click()
+            page.get_by_role("button", name="Показать цель полностью").click()
+            for width in (1320, 390, 320):
+                page.set_viewport_size({"width":width, "height":700})
+                assert page.locator(".task-dialog .task-panel").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+            page.get_by_role("button", name="Свернуть", exact=True).click()
             page.get_by_role("button", name="Приостановить", exact=True).click()
             page.get_by_label("Запись для продолжения").fill("Проверено")
             page.get_by_role("button", name="Передать на ПК").click()

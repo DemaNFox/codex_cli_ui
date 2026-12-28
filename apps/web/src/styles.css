@@ -3796,3 +3796,199 @@ button:disabled {
 .diagnostics .profile-name {
   overflow-wrap: anywhere;
 }
+
+.task-dialog {
+  --gutter: clamp(1rem, 4vw, 1.65rem);
+  width: min(44rem, calc(100vw - 1.5rem));
+  max-width: none;
+  max-height: min(88dvh, 56rem);
+  margin: auto;
+  background: var(--panel-2);
+  border: 1px solid #363e45;
+  color: var(--text);
+  padding: 0;
+  border-radius: 18px;
+  box-shadow: 0 24px 88px #0009;
+  overflow: hidden;
+  font:
+    400 0.9rem/1.55 'Segoe UI',
+    system-ui,
+    sans-serif;
+}
+.task-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.task-dialog::backdrop {
+  background: rgb(3 5 7 / 68%);
+  backdrop-filter: blur(4px);
+}
+.task-dialog > header,
+.task-project {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.task-dialog > header {
+  border-bottom: 1px solid var(--border);
+  padding: 0.9rem var(--gutter);
+}
+.task-dialog h2 {
+  line-height: 1.3;
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.task-dialog > header button {
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: #bbc3ca;
+  border: 0;
+  border-radius: 9px;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+}
+.task-dialog > header button:hover {
+  background: var(--panel-3);
+  color: white;
+}
+.task-dialog .task-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-height: 0;
+  max-height: none;
+  flex: 0 1 auto;
+  gap: 0.8rem;
+  border: 0;
+  margin: 0;
+  padding: 1.15rem var(--gutter) 1.45rem;
+  border-radius: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #424b53 transparent;
+  scrollbar-gutter: auto;
+}
+.task-dialog .task-panel > * {
+  flex-shrink: 0;
+  min-width: 0;
+}
+.task-project {
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+.task-project strong {
+  font-size: 1rem;
+  font-weight: 600;
+}
+.task-project span,
+.task-dialog .task-panel small,
+.task-metrics {
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: #abb6c1;
+}
+.task-metrics {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  font-variant-numeric: tabular-nums;
+}
+.task-metrics span:first-child {
+  color: #d4dee8;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.task-metrics span:first-child::before {
+  content: '';
+  background: currentColor;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+}
+.task-metrics span[data-active='true'] {
+  color: var(--accent);
+}
+.task-objective {
+  line-height: 1.62;
+  color: #e1e6eb;
+}
+.task-dialog .task-panel label {
+  font-size: 0.875rem;
+  font-weight: 500;
+  gap: 0.45rem;
+  color: #e3e8ed;
+}
+.task-note {
+  margin-top: 0.35rem;
+  padding-top: 1.1rem;
+  border-top: 1px solid #2c3339;
+}
+.task-dialog .task-panel :is(textarea, input, select) {
+  font-weight: 400;
+  padding: 0.7rem 0.8rem;
+  max-width: 100%;
+  min-width: 0;
+  background: #0e1114;
+}
+.task-dialog textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
+.task-dialog .task-panel button {
+  font-weight: 500;
+  line-height: 1.3;
+}
+.task-dialog .task-panel button.primary:not(:disabled):not(.danger) {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.task-dialog .task-panel details {
+  border-top: 1px solid var(--border);
+  padding-top: 0.75rem;
+  color: #b6c2cd;
+  font-size: 0.84rem;
+}
+.task-dialog summary {
+  cursor: pointer;
+  color: var(--text);
+  font-weight: 500;
+}
+.task-dialog details p {
+  padding: 0.5rem 0;
+}
+@media (max-width: 540px) {
+  .task-dialog {
+    max-height: 94dvh;
+  }
+  .task-dialog .task-panel :is(textarea, input, select) {
+    font-size: 1rem;
+  }
+  .task-dialog .chat-schedule-actions > * {
+    flex: 1 1 auto;
+  }
+  .task-dialog .chat-schedule-actions > label {
+    width: 100%;
+  }
+  .task-dialog .task-panel input[type='number'] {
+    max-width: none;
+  }
+}
+
+.task-dialog .task-panel button.task-expand:not(.danger) {
+  display: block;
+  padding: 0.25rem 0 0;
+  background: none;
+  border: 0;
+  color: var(--accent);
+  min-height: 0;
+}
+.task-expand:hover {
+  text-decoration: underline;
+}

@@ -5233,7 +5233,11 @@ function Workspace({
       );
       const cached = await Promise.race([
         cacheRead,
-        snapshotRequest.then(() => null),
+        // Empty previews contain no messages to paint. Keep IndexedDB in the
+        // race with the detail request, but never defer access errors.
+        snapshotRequest.then(({ value }) =>
+          value && !value.events.length && !value.conversationEvents?.length ? cacheRead : null,
+        ),
         historyRequest.then(() => null),
       ]);
       let hasUsableSnapshot = Boolean(cached?.events.length);

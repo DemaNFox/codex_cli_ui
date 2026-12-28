@@ -1139,55 +1139,77 @@ describe('App', () => {
     await user.click(screen.getByRole('button', { name: 'Обновить' }));
   });
 
-  it('renders authenticated cached messages before a delayed server revalidation completes', async () => {
-    const cachedEvent = {
-      id: 10,
-      threadId: thread.id,
-      turnId: 'turn-cached',
-      kind: 'agent-message' as const,
-      phase: 'completed' as const,
-      payload: { text: 'Мгновенно из локального кэша' },
-      createdAt: '2026-10-11T08:00:00.000Z',
-    };
-    const authoritativeEvent = {
-      ...cachedEvent,
-      id: 11,
-      turnId: 'turn-server',
-      payload: { text: 'Свежий ответ сервера' },
-    };
-    const cacheRead = vi.spyOn(threadHistoryCache, 'readThreadHistoryCache').mockResolvedValueOnce({
-      username: 'nick',
-      threadId: thread.id,
-      events: [cachedEvent],
-      oldestEventId: 10,
-      hasMore: true,
-      savedAt: 1,
-    });
-    let releaseHistory!: (response: Response) => void;
-    const delayedHistory = new Promise<Response>((resolve) => {
-      releaseHistory = resolve;
-    });
-    installAuthenticatedApi((url) => {
-      if (url === '/api/threads/thread-1') return delayedHistory;
-      return undefined;
-    });
-    render(<App />);
+  it.each([false, true])(
+    'renders cached messages before revalidation even with an early empty preview (%s)',
+    async (earlyPreview) => {
+      const cachedEvent = {
+        id: 10,
+        threadId: thread.id,
+        turnId: 'turn-cached',
+        kind: 'agent-message' as const,
+        phase: 'completed' as const,
+        payload: { text: 'Мгновенно из локального кэша' },
+        createdAt: '2026-10-11T08:00:00.000Z',
+      };
+      const authoritativeEvent = {
+        ...cachedEvent,
+        id: 11,
+        turnId: 'turn-server',
+        payload: { text: 'Свежий ответ сервера' },
+      };
+      const entry = {
+        username: 'nick',
+        threadId: thread.id,
+        events: [cachedEvent],
+        oldestEventId: 10,
+        hasMore: true,
+        savedAt: 1,
+      };
+      let releaseCache!: () => void;
+      const cacheRead = vi
+        .spyOn(threadHistoryCache, 'readThreadHistoryCache')
+        .mockImplementationOnce(() =>
+          earlyPreview
+            ? new Promise((resolve) => {
+                releaseCache = () => resolve(entry);
+              })
+            : Promise.resolve(entry),
+        );
+      let releaseHistory!: (response: Response) => void;
+      const delayedHistory = new Promise<Response>((resolve) => {
+        releaseHistory = resolve;
+      });
+      installAuthenticatedApi((url) => {
+        if (earlyPreview && url === '/api/threads/thread-1/snapshot') {
+          setTimeout(() => releaseCache(), 40);
+          return jsonResponse({
+            data: thread,
+            events: [],
+            historyState: 'degraded',
+            historyWarning: 'REFRESH_PENDING',
+          });
+        }
+        if (url === '/api/threads/thread-1') return delayedHistory;
+        return undefined;
+      });
+      render(<App />);
 
-    expect(await screen.findByText('Мгновенно из локального кэша')).not.toBeNull();
-    expect(screen.queryByText('Свежий ответ сервера')).toBeNull();
+      expect(await screen.findByText('Мгновенно из локального кэша')).not.toBeNull();
+      expect(screen.queryByText('Свежий ответ сервера')).toBeNull();
 
-    releaseHistory(
-      jsonResponse({
-        data: thread,
-        events: [authoritativeEvent],
-        oldestEventId: 11,
-        historyTruncated: true,
-      }),
-    );
-    expect(await screen.findByText('Свежий ответ сервера')).not.toBeNull();
-    expect(screen.getByText('Мгновенно из локального кэша')).not.toBeNull();
-    cacheRead.mockRestore();
-  });
+      releaseHistory(
+        jsonResponse({
+          data: thread,
+          events: [authoritativeEvent],
+          oldestEventId: 11,
+          historyTruncated: true,
+        }),
+      );
+      expect(await screen.findByText('Свежий ответ сервера')).not.toBeNull();
+      expect(screen.getByText('Мгновенно из локального кэша')).not.toBeNull();
+      cacheRead.mockRestore();
+    },
+  );
 
   it('shows the authoritative reply while local storage and preview are stalled', async () => {
     const cache = vi

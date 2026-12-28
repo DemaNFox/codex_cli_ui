@@ -1,6 +1,12 @@
+import { TaskDialog } from './TaskDialog.js';
 import { useState, useEffect, useRef } from 'react';
 import { api, ApiError, type TaskState } from './api.js';
 
+function elapsed(seconds: number) {
+  const h = Math.floor(seconds / 3600),
+    m = Math.floor((seconds % 3600) / 60);
+  return h ? h + ' ч ' + m + ' мин' : m ? m + ' мин ' + (seconds % 60) + ' с' : seconds + ' с';
+}
 const names: Record<string, string> = {
   active: 'В работе',
   paused: 'На паузе',
@@ -43,6 +49,7 @@ export function TaskPanel({
     [budget, limit] = useState(''),
     [busy, wait] = useState(false);
   const generation = useRef(0);
+  const [expanded, expand] = useState(false);
   async function refresh() {
     const n = ++generation.current;
     try {
@@ -102,7 +109,12 @@ export function TaskPanel({
     active = goal?.status === 'active',
     other = state?.lock && state.lock.threadId !== id;
   const action = (name: string, label: string, disabled = false) => (
-    <button type="button" disabled={busy || disabled || !!other} onClick={() => void change(name)}>
+    <button
+      type="button"
+      className={['create', 'resume', 'note'].includes(name) ? 'primary' : undefined}
+      disabled={busy || disabled || !!other}
+      onClick={() => void change(name)}
+    >
       {label}
     </button>
   );
@@ -134,7 +146,13 @@ export function TaskPanel({
       .join('\n\n');
   return (
     <>
-      <button type="button" className="ghost" aria-expanded={open} onClick={() => toggle(!open)}>
+      <button
+        type="button"
+        className="ghost"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => toggle(!open)}
+      >
         <svg
           aria-hidden="true"
           width="16"
@@ -151,22 +169,26 @@ export function TaskPanel({
         Цель и передача{pc ? ' · ПК' : goal ? ' · ' + names[goal.status] : ''}
       </button>
       {open && (
-        <div className="chat-schedule-details task-panel">
+        <TaskDialog title="Цель и передача" close={() => toggle(false)}>
           {error && (
             <div role="alert" className="chat-schedule-error">
               {error}
             </div>
           )}
-          {!state && (
+          {!state && !error && <small role="status">Загружаем цель…</small>}
+          {!state && error && (
             <button type="button" onClick={() => void refresh()}>
               Обновить состояние
             </button>
           )}
           {state && (
             <>
-              <strong>
-                {state.project} · {pc ? 'Исполнение на ПК' : 'Сервер'} · версия {state.revision}
-              </strong>
+              <div className="task-project">
+                <strong>{state.project}</strong>
+                <span>
+                  {pc ? 'На ПК' : 'На сервере'} · Версия {state.revision}
+                </span>
+              </div>
               {other && <p>Проект занят другим чатом.</p>}
               {state.lock &&
                 !pc &&
@@ -178,11 +200,39 @@ export function TaskPanel({
               )}
               {goal ? (
                 <>
-                  <p>{goal.objective}</p>
+                  <div className="task-metrics">
+                    <span data-active={active}>{names[goal.status]}</span>
+                    <span>{elapsed(goal.timeUsedSeconds)}</span>
+                    <span>
+                      {goal.tokensUsed.toLocaleString('ru')}
+                      {goal.tokenBudget ? ' из ' + goal.tokenBudget.toLocaleString('ru') : ''}{' '}
+                      токенов
+                    </span>
+                  </div>
+                  <div>
+                    <p className="task-objective">
+                      {!expanded && goal.objective.length > 360
+                        ? goal.objective.slice(0, 320).trimEnd() + '…'
+                        : goal.objective}
+                    </p>
+                    {goal.objective.length > 360 && (
+                      <button
+                        type="button"
+                        className="task-expand"
+                        aria-expanded={expanded}
+                        onClick={() => expand(!expanded)}
+                      >
+                        {expanded ? 'Свернуть' : 'Показать цель полностью'}
+                      </button>
+                    )}
+                  </div>
                   <small>
-                    {names[goal.status]} · {state.profile} · {goal.tokensUsed.toLocaleString('ru')}{' '}
-                    {goal.tokenBudget ? 'из ' + goal.tokenBudget : ''} токенов ·{' '}
-                    {goal.timeUsedSeconds} с
+                    Профиль цели ·{' '}
+                    {state.profile === 'read-only'
+                      ? 'Только чтение'
+                      : state.profile === 'workspace-write'
+                        ? 'Запись в проект'
+                        : state.profile || 'Не указан'}
                   </small>
                   {!pc && (
                     <div className="chat-schedule-actions">
@@ -237,7 +287,7 @@ export function TaskPanel({
                   </>
                 )
               )}
-              <label>
+              <label className="task-note">
                 Запись для продолжения
                 <textarea
                   value={note}
@@ -266,7 +316,13 @@ export function TaskPanel({
                   </a>
                 )}
                 {!pc && checkpoint && handoff && (
-                  <button type="button" onClick={() => prepare(handoff)}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      prepare(handoff);
+                      toggle(false);
+                    }}
+                  >
                     В черновик чата
                   </button>
                 )}
@@ -278,8 +334,9 @@ export function TaskPanel({
                 </label>
               )}
               <small>
-                Передача блокирует новые запуски проекта в Web UI. Исходники синхронизируйте
-                отдельно. После возврата проверьте черновик и отправьте его вручную.
+                {active && !pc && 'Для передачи сначала приостановите цель. '}Передача на ПК
+                приостанавливает новые запуски на сервере. Файлы синхронизируйте отдельно. После
+                возврата проверьте и отправьте черновик вручную.
               </small>
               {!!state.progress?.length && (
                 <details>
@@ -302,7 +359,7 @@ export function TaskPanel({
               </details>
             </>
           )}
-        </div>
+        </TaskDialog>
       )}
     </>
   );

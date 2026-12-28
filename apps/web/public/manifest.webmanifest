@@ -2,6 +2,7 @@
   "name": "Codex Server",
   "short_name": "Codex",
   "description": "Локальный интерфейс для чатов Codex",
+  "icons": [{ "src": "/codex-server.svg", "sizes": "any", "type": "image/svg+xml" }],
   "lang": "ru",
   "start_url": "/",
   "scope": "/",

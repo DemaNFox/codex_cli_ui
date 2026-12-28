@@ -1,3 +1,4 @@
+import { TaskDialog } from './TaskDialog.js';
 import { useEffect, useState } from 'react';
 import { TaskPanel } from './TaskPanel.js';
 import { api, type ChatScheduleSnapshot } from './api.js';
@@ -112,7 +113,13 @@ export function ChatSchedulePanel(props: {
         csrf={props.csrfToken}
         prepare={props.prepare}
       />
-      <button type="button" className="ghost" onClick={() => setOpen(!open)} aria-expanded={open}>
+      <button
+        type="button"
+        className="ghost"
+        onClick={() => setOpen(!open)}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+      >
         <svg
           aria-hidden="true"
           width="16"
@@ -136,7 +143,7 @@ export function ChatSchedulePanel(props: {
         </small>
       )}
       {open && (
-        <div className="chat-schedule-details">
+        <TaskDialog title="Периодическая задача" close={() => setOpen(false)}>
           <label>
             Инструкция для каждого нового хода
             <textarea
@@ -225,7 +232,7 @@ export function ChatSchedulePanel(props: {
               {error}
             </p>
           )}
-        </div>
+        </TaskDialog>
       )}
     </section>
   );
