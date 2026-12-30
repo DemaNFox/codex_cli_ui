@@ -135,13 +135,15 @@ requires acceptance evidence in the task ledger.
 
 On Windows use the existing scoped Desktop bridge with Python 3.10+, keyring, a trusted HTTPS
 origin in handoff.origin and the handoff credential in Windows Credential Manager. Update the
-installed handoff.py from clients/remote-cli, then run clients/remote-cli/install-logger.ps1.
-The interactive user's scheduled task checks recent Desktop and CLI threads every two minutes.
-Local snapshots use user DPAPI, retaining 60 per thread. Use codex-handoff watch to include
-a hidden thread for a day. Use history to read its snapshots. Only checked-out threads synchronize
-operational metadata and deliberately recorded checkpoint text. Pass a safe checkpoint on UTF-8
-stdin to codex-handoff checkpoint. Background collection is best effort and can miss intermediate
-steps. Disable the scheduled task to stop local collection.
+installed handoff.py from clients/remote-cli. Run clients/remote-cli/install-logger.ps1 once
+to disable the legacy scheduled task. Fresh installs require no scheduled task.
+Desktop collection and transfer run only on explicit request. Use
+`codex-handoff sync --thread UUID` once for the selected Desktop thread. Within a chat,
+`codex-handoff watch` takes one snapshot and `codex-handoff history` reads saved snapshots.
+Local snapshots use user DPAPI and retain up to 60 per thread. For a checked-out thread,
+sync and checkpoint can also send pending activity metadata and explicitly recorded
+checkpoint text for that thread. Supply a safe checkpoint on UTF-8 stdin to
+`codex-handoff checkpoint`. No command starts a background collector.
 
 In Settings → Updates the administrator may opt in to idle updates. Every 15 minutes the API
 checks the fixed broker. A root-staged verified package can update the Web UI and bundled

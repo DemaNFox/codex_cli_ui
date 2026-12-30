@@ -11,7 +11,7 @@ from pathlib import Path
 from keyring.backends.Windows import WinVaultKeyring
 import os, subprocess, json
 def history(thread):
-    p=subprocess.Popen([str(Path(os.environ['APPDATA']) / 'npm/codex.cmd'),'app-server'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+    p=subprocess.Popen([str(Path(os.environ['APPDATA']) / 'npm/codex.cmd'),'app-server'],creationflags=subprocess.CREATE_NO_WINDOW,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
     import threading
     timer=threading.Timer(45,p.kill)
     timer.start()
@@ -30,8 +30,6 @@ def history(thread):
                 raise ValueError('Desktop app-server unavailable')
         rpc(1,'initialize',dict(clientInfo=dict(name='desktop_bridge',version='1.0.0')))
         rpc(None,'initialized',{})
-        if thread is None:
-            return rpc(2,'thread/list',dict(limit=100,sortKey='updated_at',archived=False,sourceKinds=['vscode','cli']))['data']
         return rpc(2,'thread/read',dict(threadId=thread,includeTurns=True))['thread']['turns']
     finally:
         timer.cancel()
@@ -113,85 +111,56 @@ def logger(db, local, args):
     import datetime
     now = int(time.time())
     db.executescript("""
-    CREATE TABLE IF NOT EXISTS watched(local TEXT PRIMARY KEY, updated INTEGER);
     CREATE TABLE IF NOT EXISTS snapshots(
         id INTEGER PRIMARY KEY, local TEXT, stamp INTEGER, digest TEXT,
         content BLOB, sent INTEGER DEFAULT 0, UNIQUE(local,digest));
-    CREATE TABLE IF NOT EXISTS scan(id INTEGER PRIMARY KEY, stamp INTEGER);
     """)
     if args.cmd == 'history':
         rows = db.execute('SELECT content FROM snapshots WHERE local=? ORDER BY id DESC LIMIT 60',(local,))
         return show([json.loads(seal(row[0],True)) for row in rows])
-    if args.cmd != 'sync' and not local:
-        raise ValueError('Run inside Codex Desktop')
-    db.execute("CREATE TABLE IF NOT EXISTS pinned(local TEXT PRIMARY KEY, expires INTEGER)")
-    db.execute("DELETE FROM pinned WHERE expires<?",(now,))
-    if local:
-        db.execute('INSERT OR IGNORE INTO watched VALUES(?,0)',(local,))
-        if args.cmd in ('watch','checkpoint'):
-            db.execute("INSERT OR REPLACE INTO pinned VALUES(?,?)",(local,now+86400))
-    db.commit()
-    seen = dict(db.execute('SELECT local,updated FROM watched'))
-    links = {k:(r,v) for k,r,v in db.execute('SELECT local,remote,revision FROM links WHERE revision>0')}
-    selected = {}
-    if args.cmd == 'sync':
-        since = db.execute('SELECT stamp FROM scan WHERE id=1').fetchone()
-        since = since[0]-60 if since else now-300
-        for item in history(None):
-            if item['updatedAt']>=since and item['updatedAt']>seen.get(item['id'],0):
-                selected[item['id']]=item['updatedAt']
-        pinned={r[0] for r in db.execute("SELECT local FROM pinned")}
-        for tid in {*links,*pinned,*([local] if local else [])}:
-            selected.setdefault(tid,now)
-        for tid in list(seen):
-            if tid not in selected and seen[tid]>=now-600 and seen[tid]<now-90:
-                selected[tid]=seen[tid]
-    else:
-        selected[local]=now
+    if not local:
+        raise ValueError('Run inside Codex Desktop or specify --thread')
+    link = db.execute('SELECT remote,revision FROM links WHERE local=? AND revision>0',(local,)).fetchone()
+    publish = bool(link) and args.cmd != 'watch'
     saved=failed=sent=0
-    for tid,stamp in selected.items():
-        try:
-            if args.cmd=='checkpoint':
-                text=sys.stdin.read().strip()
-                if sensitive(text):
-                    raise ValueError('Possible secret')
-                if not text or len(text.encode('utf-16-le'))>7400:
-                    raise ValueError('Checkpoint required (1–3700 UTF-16 units)')
-                data=dict(stage='checkpoint',text=text)
-            else:
-                turns=history(tid)
-                if not turns:
-                    continue
-                t=turns[-1]
-                visible_text=visible([t],None)
-                # Only public messages, never raw tool or reasoning items.
-                text='\n'.join(role+' '+msg[:800] for role,msg in visible_text[-3:])
-                if sensitive(text):
-                    text='[redacted]'
-                data=dict(stage=t.get('status','unknown'),turn=t['id'],text=text,
-                          events=len(t.get('items',[])))
-            digest=hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
-            data['at']=datetime.datetime.now(datetime.timezone.utc).isoformat()
-            record=seal(json.dumps(data).encode())
-            cursor=db.execute('INSERT OR IGNORE INTO snapshots(local,stamp,digest,content,sent) VALUES(?,?,?,?,?)',(tid,now,digest,record,0 if tid in links else 1))
-            saved+=cursor.rowcount
-            db.execute('INSERT OR REPLACE INTO watched VALUES(?,?)',(tid,stamp))
-            db.execute('DELETE FROM snapshots WHERE local=? AND id<=(SELECT id FROM snapshots WHERE local=? ORDER BY id DESC LIMIT 1 OFFSET 60)',(tid,tid))
-            db.commit()
-        except (OSError,ValueError,KeyError,IndexError):
-            if args.cmd!='sync':
-                raise
-            failed+=1
-    if args.cmd=='sync' and not failed:
-        db.execute('INSERT OR REPLACE INTO scan VALUES(1,?)',(now,))
+    if args.cmd=='checkpoint':
+        text=sys.stdin.read().strip()
+        if sensitive(text):
+            raise ValueError('Possible secret')
+        if not text or len(text.encode('utf-16-le'))>7400:
+            raise ValueError('Checkpoint required (1–3700 UTF-16 units)')
+        data=dict(stage='checkpoint',text=text)
+    else:
+        turns=history(local)
+        data=None
+        if turns:
+            t=turns[-1]
+            visible_text=visible([t],None)
+            # Only public messages, never raw tool or reasoning items.
+            text='\n'.join(role+' '+msg[:800] for role,msg in visible_text[-3:])
+            if sensitive(text):
+                text='[redacted]'
+            data=dict(stage=t.get('status','unknown'),turn=t['id'],text=text,
+                      events=len(t.get('items',[])))
+    if data is not None:
+        digest=hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
+        data['at']=datetime.datetime.now(datetime.timezone.utc).isoformat()
+        record=seal(json.dumps(data).encode())
+        # 0 pending, 1 settled, 2 local-only until sync explicitly selects this snapshot.
+        state = 2 if args.cmd == 'watch' else int(not publish)
+        cursor=db.execute('INSERT OR IGNORE INTO snapshots(local,stamp,digest,content,sent) VALUES(?,?,?,?,?)',(local,now,digest,record,state))
+        saved+=cursor.rowcount
+        if publish and not saved:
+            # A local-only watch of the same turn must not prevent explicit sync.
+            db.execute('UPDATE snapshots SET sent=0 WHERE local=? AND digest=? AND sent=2',(local,digest))
+        db.execute('DELETE FROM snapshots WHERE local=? AND id<=(SELECT id FROM snapshots WHERE local=? ORDER BY id DESC LIMIT 1 OFFSET 60)',(local,local))
         db.commit()
-    for tid,(remote,rev) in links.items():
-        if args.cmd!='sync' and tid!=local:
-            continue
-        for ident,digest,content in db.execute('SELECT id,digest,content FROM snapshots WHERE local=? AND sent=0 ORDER BY id LIMIT 12',(tid,)).fetchall():
+    if publish:
+        remote,rev=link
+        for ident,digest,content in db.execute('SELECT id,digest,content FROM snapshots WHERE local=? AND sent=0 ORDER BY id LIMIT 12',(local,)).fetchall():
             try:
                 data=json.loads(seal(content,True))
-                # Auto sync transmits operational metadata only. Text requires a deliberate checkpoint.
+                # Manual sync transmits operational metadata only. Text requires a deliberate checkpoint.
                 note=data['stage']+' · '+data['at']
                 if data['stage']=='checkpoint':
                     if sensitive(data['text']):
@@ -220,9 +189,13 @@ def main():
     cli.add_argument('target', nargs='?', help='server thread ID')
     cli.add_argument('--project', help='registered project ID for first push')
     cli.add_argument('--summary', action='store_true', help='send only the reviewed checkpoint from stdin')
-    cli.add_argument('--thread', default=os.getenv('CODEX_THREAD_ID'))
+    cli.add_argument('--thread', help='Desktop thread UUID (required for one-shot sync)')
     cli.add_argument('--after', type=int, default=0)
     args = cli.parse_args()
+    if args.cmd == 'sync' and not args.thread:
+        cli.error('sync requires an explicit --thread UUID')
+    if args.thread is None:
+        args.thread = os.getenv('CODEX_THREAD_ID')
     if args.cmd == 'list':
         return show(api())
     local = str(uuid.UUID(args.thread)) if args.thread else None
